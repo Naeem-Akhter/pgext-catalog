@@ -1,0 +1,50 @@
+[project]
+name = "pgext-catalog"
+version = "0.1.0"
+description = "A public REST API cataloguing PostgreSQL extensions, their versions, PG compatibility and distro packages."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    "fastapi~=0.165",
+    "uvicorn[standard]~=0.55",
+    "sqlalchemy~=2.1",
+    "psycopg[binary]~=3.3",
+    "alembic~=1.20",
+    "pydantic-settings~=2.16",
+    "prometheus-client~=0.26",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest~=9.2",
+    "httpx~=0.29",
+    "ruff~=0.17",
+]
+
+[project.scripts]
+pgext-catalog = "pgext_catalog.cli:main"
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers -p no:cacheprovider"
+filterwarnings = [
+    "error::DeprecationWarning:pgext_catalog",
+    "ignore:Using `httpx` with `starlette.testclient`",
+]
+markers = ["integration: needs a real PostgreSQL (DATABASE_URL)"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["B008"]  # FastAPI's Depends()/Query() in defaults is idiomatic
