@@ -1,0 +1,199 @@
+import pytest
+
+pytestmark = pytest.mark.integration
+
+
+def names(resp):
+    return [i["name"] for i in resp.json()["items"]]
+
+
+def walk(client, url):
+    """Follow next_cursor to the end, returning all names and the number of pages."""
+    seen, pages = [], 0
+    while url:
+        r = client.get(url)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        seen += [i["name"] for i in body["items"]]
+        pages += 1
+        url = r.links.get("next", {}).get("url")
+        assert bool(url) == bool(body["next_cursor"])
+    return seen, pages
+
+
+class TestList:
+    def test_sorted_by_name_with_summary_fields(self, client):
+        r = client.get("/v1/extensions?limit=5")
+        assert r.status_code == 200
+        body = r.json()
+        assert names(r) == sorted(names(r))
+        assert body["limit"] == 5 and body["next_cursor"]
+        item = body["items"][0]
+        assert set(item) >= {"name", "summary", "latest_version", "pg_majors", "url"}
+        assert item["url"] == f"/v1/extensions/{item['name']}"
+
+    def test_keyset_pagination_visits_every_row_once(self, client):
+        everything = names(client.get("/v1/extensions?limit=100"))
+        seen, pages = walk(client, "/v1/extensions?limit=7")
+        assert seen == everything
+        assert pages == -(-len(everything) // 7)
+
+    def test_pagination_is_stable_under_concurrent_inserts(self, client, auth):
+        first = client.get("/v1/extensions?limit=5").json()
+        # Insert a row that sorts *before* the cursor: OFFSET would now repeat a row.
+        client.post(
+            "/v1/extensions",
+            headers=auth,
+            json={"name": "aaa_new", "summary": "x", "category": "testing"},
+        )
+        second = client.get(f"/v1/extensions?limit=5&cursor={first['next_cursor']}").json()
+        assert not set(names_of(first)) & set(names_of(second))
+        assert names_of(second)[0] > names_of(first)[-1]
+
+    @pytest.mark.parametrize(
+        "query,expected_in,expected_out",
+        [
+            ("pg=18", "pg_cron", "age"),  # age only supports 16, 17
+            ("pg=14", "pgaudit", "age"),  # an older pgaudit version supports 14
+            ("category=security", "pgaudit", "pg_cron"),
+            ("source=contrib", "pg_trgm", "postgis"),
+            ("format=rpm", "pg_cron", "age"),  # age has no rpm in the seed
+            ("format=deb&pg=18", "pg_cron", "citus"),
+        ],
+    )
+    def test_filters(self, client, query, expected_in, expected_out):
+        found = walk(client, f"/v1/extensions?{query}&limit=100")[0]
+        assert expected_in in found and expected_out not in found
+
+    def test_unknown_filter_value_is_empty_not_error(self, client):
+        r = client.get("/v1/extensions?category=nonexistent")
+        assert r.status_code == 200 and r.json() == {"items": [], "next_cursor": None, "limit": 20}
+
+    @pytest.mark.parametrize("query", ["limit=0", "limit=101", "pg=9", "format=zip", "source=x"])
+    def test_invalid_params_are_problem_422(self, client, query):
+        r = client.get(f"/v1/extensions?{query}")
+        assert r.status_code == 422
+        assert r.headers["content-type"] == "application/problem+json"
+        assert r.json()["errors"][0]["location"].startswith("query.")
+
+    def test_cursor_from_other_query_rejected(self, client):
+        cur = client.get("/v1/extensions?limit=2").json()["next_cursor"]
+        r = client.get(f"/v1/extensions?limit=2&pg=17&cursor={cur}")
+        assert r.status_code == 400 and r.json()["type"] == "/problems/invalid-cursor"
+
+
+def names_of(body):
+    return [i["name"] for i in body["items"]]
+
+
+class TestSearch:
+    def test_name_match_ranks_first(self, client):
+        r = client.get("/v1/extensions?q=cron")
+        assert names(r)[0] == "pg_cron"
+        assert r.json()["items"][0]["score"] > 0
+
+    def test_stemming_on_prose(self, client):
+        # "partitions" -> stem "partit", matches "partition management" in the summary.
+        assert "pg_partman" in names(client.get("/v1/extensions?q=partitions"))
+
+    def test_name_tokens_split_on_underscore(self, client):
+        assert "pg_stat_statements" in names(client.get("/v1/extensions?q=statements"))
+
+    def test_websearch_syntax(self, client):
+        with_fdw = names(client.get("/v1/extensions?q=foreign data wrapper&limit=100"))
+        assert "postgres_fdw" in with_fdw
+        without = names(client.get("/v1/extensions?q=foreign data wrapper -mysql&limit=100"))
+        assert "mysql_fdw" in with_fdw and "mysql_fdw" not in without
+
+    def test_hostile_input_never_500(self, client):
+        for q in ["'", "&|!:*", "a & (", "\\", "%00", '"unterminated', "the"]:
+            assert client.get("/v1/extensions", params={"q": q}).status_code == 200
+
+    def test_search_pagination_by_rank(self, client):
+        everything = names(client.get("/v1/extensions?q=index&limit=100"))
+        assert len(everything) > 3
+        seen, _ = walk(client, "/v1/extensions?q=index&limit=2")
+        assert seen == everything
+
+    def test_search_combines_with_filters(self, client):
+        found = names(client.get("/v1/extensions?q=statistics&source=contrib"))
+        assert "pg_stat_statements" in found
+        assert "pg_stat_kcache" not in found
+
+
+class TestDetail:
+    def test_detail_has_versions_newest_first_with_packages(self, client):
+        r = client.get("/v1/extensions/pg_partman")
+        assert r.status_code == 200
+        body = r.json()
+        assert [v["version"] for v in body["versions"]] == ["5.3.1", "5.2.4", "4.7.4"]
+        assert body["latest_version"] == "5.3.1"
+        latest = body["versions"][0]
+        assert {
+            "pg_major": 18,
+            "format": "deb",
+            "repository": "pgdg-apt",
+            "package_name": "postgresql-18-partman",
+        } in latest["packages"]
+        # Older version only ships for majors the newer one doesn't cover: none here.
+        assert body["versions"][1]["packages"] == []
+
+    def test_etag_and_304(self, client):
+        r = client.get("/v1/extensions/vector")
+        etag = r.headers["etag"]
+        assert r.headers["cache-control"].startswith("public")
+        r2 = client.get("/v1/extensions/vector", headers={"If-None-Match": etag})
+        assert r2.status_code == 304 and r2.content == b""
+        assert r2.headers["ratelimit-limit"]
+
+    def test_etag_changes_after_write(self, client, auth):
+        before = client.get("/v1/extensions/vector").headers["etag"]
+        client.patch("/v1/extensions/vector", headers=auth, json={"summary": "changed"})
+        r = client.get("/v1/extensions/vector", headers={"If-None-Match": before})
+        assert r.status_code == 200 and r.headers["etag"] != before
+
+    def test_not_found_problem(self, client):
+        r = client.get("/v1/extensions/does-not-exist")
+        assert r.status_code == 404
+        body = r.json()
+        assert body["type"] == "/problems/not-found"
+        assert body["instance"] == "/v1/extensions/does-not-exist"
+        assert body["request_id"] == r.headers["x-request-id"]
+
+    def test_invalid_name_is_422(self, client):
+        assert client.get("/v1/extensions/UPPER").status_code == 422
+
+    def test_versions_endpoint(self, client):
+        r = client.get("/v1/extensions/pg_cron/versions")
+        assert [v["version"] for v in r.json()] == ["1.6.7", "1.6.4"]
+
+
+class TestCompatibility:
+    def test_per_extension_matrix(self, client):
+        body = client.get("/v1/extensions/pgaudit/compatibility").json()
+        assert body["pg_majors"] == [14, 15, 16, 17, 18]
+        assert body["recommended"] == {
+            "14": "1.6.3",
+            "15": "1.7.1",
+            "16": "16.1",
+            "17": "17.1",
+            "18": "18.0",
+        }
+        row = next(r for r in body["matrix"] if r["version"] == "17.1")
+        assert row["supported"] == {"14": False, "15": False, "16": False, "17": True, "18": False}
+
+    def test_catalog_matrix(self, client):
+        body = client.get("/v1/compatibility?pg=16&pg=18&limit=100").json()
+        assert body["pg_majors"] == [16, 18]
+        rows = {r["name"]: r["versions"] for r in body["items"]}
+        assert rows["age"] == {"16": "1.5.0", "18": None}
+        assert rows["pgaudit"] == {"16": "16.1", "18": "18.0"}
+        assert rows["pg_partman"] == {"16": "5.3.1", "18": "5.3.1"}
+
+    def test_catalog_matrix_paginates(self, client):
+        seen, pages = walk(client, "/v1/compatibility?limit=10")
+        assert len(seen) == len(set(seen)) >= 50 and pages >= 5
+
+    def test_categories(self, client):
+        cats = {c["category"]: c["count"] for c in client.get("/v1/categories").json()}
+        assert cats["observability"] >= 5 and sum(cats.values()) >= 50
