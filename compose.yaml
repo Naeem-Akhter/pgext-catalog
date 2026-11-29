@@ -1,0 +1,56 @@
+name: pgext-catalog
+
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: pgext
+      POSTGRES_PASSWORD: pgext
+      POSTGRES_DB: pgext
+    # 5433 on the host so it does not clash with a local PostgreSQL on 5432.
+    ports: ["127.0.0.1:5433:5432"]
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements",
+              "-c", "track_io_timing=on"]
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./scripts/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pgext -d pgext"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build: .
+    environment:
+      PGEXT_DATABASE_URL: postgresql+psycopg://pgext:pgext@db:5432/pgext
+    ports: ["127.0.0.1:8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    depends_on:
+      db: { condition: service_healthy }
+
+  # `docker compose run --rm tests` : full suite against a throwaway database.
+  tests:
+    build:
+      context: .
+      args: { EXTRAS: "[dev]" }
+    profiles: ["test"]
+    environment:
+      PGEXT_DATABASE_URL: postgresql+psycopg://pgext:pgext@db:5432/pgext_test
+      PGEXT_TEST_ADMIN_URL: postgresql+psycopg://pgext:pgext@db:5432/postgres
+    volumes:
+      - ./tests:/app/tests:ro
+      - ./pyproject.toml:/app/pyproject.toml:ro
+    user: "10001"
+    command: ["pytest"]
+    depends_on:
+      db: { condition: service_healthy }
+
+volumes:
+  pgdata:
