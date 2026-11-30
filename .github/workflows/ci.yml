@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install "ruff~=0.17"
+      - run: ruff check .
+      - run: ruff format --check .
+
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # The API is tested against every PostgreSQL major it claims to run on.
+        postgres: ["16", "17", "18"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_USER: pgext
+          POSTGRES_PASSWORD: pgext
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U pgext" --health-interval 2s
+          --health-timeout 3s --health-retries 30
+    env:
+      PGEXT_DATABASE_URL: postgresql+psycopg://pgext:pgext@localhost:5432/pgext_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: pytest -v
+      # Migrations must also run backwards cleanly (rollback is part of a release plan).
+      - name: Downgrade to base and upgrade again
+        run: alembic downgrade base && alembic upgrade head
+
+  docker:
+    runs-on: ubuntu-24.04
+    needs: [lint, test]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image and smoke-test it against a real database
+        run: |
+          docker compose up -d --build --wait
+          curl -fsS http://127.0.0.1:8000/readyz
+          curl -fsS "http://127.0.0.1:8000/v1/extensions?q=cron" | grep -q pg_cron
+          curl -fsS http://127.0.0.1:8000/metrics | grep -q pgext_http_requests_total
+      - if: failure()
+        run: docker compose logs
