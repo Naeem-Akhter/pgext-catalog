@@ -1,0 +1,352 @@
+
+=== search: GET /v1/extensions?q=vector similarity
+--- query 1 (33.864 ms)
+SELECT extensions.id, extensions.name, extensions.summary, extensions.category, extensions.license, extensions.homepage, extensions.repository, extensions.source, extensions.created_at, extensions.updated_at, ts_rank(extensions.search, websearch_to_tsquery(%(websearch_to_tsquery_1)s::REGCONFIG, %(websearch_to_tsquery_2)s::VARCHAR) || websearch_to_tsquery(%(websearch_to_tsquery_3)s::REGCONFIG, %(websearch_to_tsquery_4)s::VARCHAR)) AS score 
+FROM extensions 
+WHERE extensions.search @@ (websearch_to_tsquery(%(websearch_to_tsquery_1)s::REGCONFIG, %(websearch_to_tsquery_2)s::VARCHAR) || websearch_to_tsquery(%(websearch_to_tsquery_3)s::REGCONFIG, %(websearch_to_tsquery_4)s::VARCHAR)) ORDER BY score DESC, extensions.name 
+ LIMIT %(param_1)s::INTEGER
+Limit  (cost=18705.23..18705.28 rows=21 width=177) (actual time=33.849..33.850 rows=21.00 loops=1)
+  Buffers: shared hit=1288 read=14730
+  I/O Timings: shared read=0.323
+  ->  Sort  (cost=18705.23..18721.12 rows=6355 width=177) (actual time=33.848..33.849 rows=21.00 loops=1)
+        Sort Key: (ts_rank(search, '''vector'' & ''similarity'' | ''vector'' & ''similar'''::tsquery)) DESC, name
+        Sort Method: top-N heapsort  Memory: 31kB
+        Buffers: shared hit=1288 read=14730
+        I/O Timings: shared read=0.323
+        ->  Seq Scan on extensions  (cost=0.00..18533.89 rows=6355 width=177) (actual time=0.004..33.091 rows=5803.00 loops=1)
+              Filter: (search @@ '''vector'' & ''similarity'' | ''vector'' & ''similar'''::tsquery)
+              Rows Removed by Filter: 194197
+              Buffers: shared hit=1288 read=14730
+              I/O Timings: shared read=0.323
+Planning Time: 0.042 ms
+Execution Time: 33.864 ms
+--- query 2 (0.158 ms)
+SELECT extension_versions.extension_id, extension_versions.version, array_remove(array_agg(DISTINCT version_pg_support.pg_major), NULL) AS array_remove_1 
+FROM extension_versions LEFT OUTER JOIN version_pg_support ON version_pg_support.version_id = extension_versions.id 
+WHERE extension_versions.is_latest AND extension_versions.extension_id IN (%(extension_id_1_1)s::BIGINT, %(extension_id_1_2)s::BIGINT, %(extension_id_1_3)s::BIGINT, %(extension_id_1_4)s::BIGINT, %(extension_id_1_5)s::BIGINT, %(extension_id_1_6)s::BIGINT, %(extension_id_1_7)s::BIGINT, %(extension_id_1_8)s::BIGINT, %(extension_id_1_9)s::BIGINT, %(extension_id_1_10)s::BIGINT, %(extension_id_1_11)s::BIGINT, %(extension_id_1_12)s::BIGINT, %(extension_id_1_13)s::BIGINT, %(extension_id_1_14)s::BIGINT, %(extension_id_1_15)s::BIGINT, %(extension_id_1_16)s::BIGINT, %(extension_id_1_17)s::BIGINT, %(extension_id_1_18)s::BIGINT, %(extension_id_1_19)s::BIGINT, %(extension_id_1_20)s::BIGINT) GROUP BY extension_versions.extension_id, extension_versions.version
+GroupAggregate  (cost=16.94..130.57 rows=8 width=44) (actual time=0.068..0.147 rows=20.00 loops=1)
+  Group Key: extension_versions.extension_id, extension_versions.version
+  Buffers: shared hit=141
+  ->  Incremental Sort  (cost=16.94..130.18 rows=36 width=14) (actual time=0.063..0.127 rows=89.00 loops=1)
+        Sort Key: extension_versions.extension_id, extension_versions.version, version_pg_support.pg_major
+        Presorted Key: extension_versions.extension_id
+        Full-sort Groups: 3  Sort Method: quicksort  Average Memory: 26kB  Peak Memory: 26kB
+        Buffers: shared hit=141
+        ->  Nested Loop Left Join  (cost=0.85..129.18 rows=36 width=14) (actual time=0.026..0.114 rows=89.00 loops=1)
+              Buffers: shared hit=141
+              ->  Index Scan using extension_versions_one_latest on extension_versions  (cost=0.42..92.64 rows=8 width=20) (actual time=0.015..0.058 rows=20.00 loops=1)
+                    Index Cond: (extension_id = ANY ('{36173,51150,128375,134299,155482,192157,133426,9815,11507,17352,19343,20613,25806,28574,30342,32957,34982,37909,46004,46545}'::bigint[]))
+                    Index Searches: 20
+                    Buffers: shared hit=80
+              ->  Index Only Scan using version_pg_support_pkey on version_pg_support  (cost=0.43..4.52 rows=5 width=10) (actual time=0.002..0.002 rows=4.45 loops=20)
+                    Index Cond: (version_id = extension_versions.id)
+                    Heap Fetches: 0
+                    Index Searches: 20
+                    Buffers: shared hit=61
+Planning:
+  Buffers: shared hit=16
+Planning Time: 0.097 ms
+Execution Time: 0.158 ms
+
+=== filter: GET /v1/extensions?pg=18&format=deb (deep page)
+--- query 1 (0.266 ms)
+SELECT extensions.id, extensions.name, extensions.summary, extensions.category, extensions.license, extensions.homepage, extensions.repository, extensions.source, extensions.created_at, extensions.updated_at, %(param_1)s AS score 
+FROM extensions 
+WHERE (EXISTS (SELECT * 
+FROM extension_versions, packages 
+WHERE extension_versions.extension_id = extensions.id AND packages.version_id = extension_versions.id AND packages.format = %(format_1)s AND packages.pg_major = %(pg_major_1)s::SMALLINT)) AND extensions.name > %(name_1)s::VARCHAR ORDER BY extensions.name 
+ LIMIT %(param_2)s::INTEGER
+Limit  (cost=1.27..292.93 rows=21 width=205) (actual time=0.019..0.257 rows=21.00 loops=1)
+  Buffers: shared hit=1355
+  ->  Nested Loop Semi Join  (cost=1.27..132985.86 rows=9575 width=205) (actual time=0.019..0.256 rows=21.00 loops=1)
+        Buffers: shared hit=1355
+        ->  Index Scan using extensions_name_key on extensions  (cost=0.42..5442.08 rows=48009 width=173) (actual time=0.009..0.020 rows=116.00 loops=1)
+              Index Cond: (name > 'ext_150000'::text)
+              Index Searches: 1
+              Buffers: shared hit=15
+        ->  Nested Loop  (cost=0.85..2.65 rows=1 width=8) (actual time=0.002..0.002 rows=0.18 loops=116)
+              Buffers: shared hit=1340
+              ->  Index Scan using extension_versions_extension_id_version_key on extension_versions  (cost=0.42..0.97 rows=3 width=16) (actual time=0.000..0.001 rows=2.51 loops=116)
+                    Index Cond: (extension_id = extensions.id)
+                    Index Searches: 116
+                    Buffers: shared hit=466
+              ->  Index Only Scan using packages_version_id_pg_major_format_repository_key on packages  (cost=0.43..0.55 rows=1 width=8) (actual time=0.000..0.000 rows=0.07 loops=291)
+                    Index Cond: ((version_id = extension_versions.id) AND (pg_major = '18'::smallint) AND (format = 'deb'::package_format))
+                    Heap Fetches: 0
+                    Index Searches: 291
+                    Buffers: shared hit=874
+Planning:
+  Buffers: shared hit=32
+Planning Time: 0.105 ms
+Execution Time: 0.266 ms
+--- query 2 (0.056 ms)
+SELECT extension_versions.extension_id, extension_versions.version, array_remove(array_agg(DISTINCT version_pg_support.pg_major), NULL) AS array_remove_1 
+FROM extension_versions LEFT OUTER JOIN version_pg_support ON version_pg_support.version_id = extension_versions.id 
+WHERE extension_versions.is_latest AND extension_versions.extension_id IN (%(extension_id_1_1)s::BIGINT, %(extension_id_1_2)s::BIGINT, %(extension_id_1_3)s::BIGINT, %(extension_id_1_4)s::BIGINT, %(extension_id_1_5)s::BIGINT, %(extension_id_1_6)s::BIGINT, %(extension_id_1_7)s::BIGINT, %(extension_id_1_8)s::BIGINT, %(extension_id_1_9)s::BIGINT, %(extension_id_1_10)s::BIGINT, %(extension_id_1_11)s::BIGINT, %(extension_id_1_12)s::BIGINT, %(extension_id_1_13)s::BIGINT, %(extension_id_1_14)s::BIGINT, %(extension_id_1_15)s::BIGINT, %(extension_id_1_16)s::BIGINT, %(extension_id_1_17)s::BIGINT, %(extension_id_1_18)s::BIGINT, %(extension_id_1_19)s::BIGINT, %(extension_id_1_20)s::BIGINT) GROUP BY extension_versions.extension_id, extension_versions.version
+GroupAggregate  (cost=16.94..130.57 rows=8 width=44) (actual time=0.024..0.049 rows=20.00 loops=1)
+  Group Key: extension_versions.extension_id, extension_versions.version
+  Buffers: shared hit=70
+  ->  Incremental Sort  (cost=16.94..130.18 rows=36 width=14) (actual time=0.021..0.039 rows=90.00 loops=1)
+        Sort Key: extension_versions.extension_id, extension_versions.version, version_pg_support.pg_major
+        Presorted Key: extension_versions.extension_id
+        Full-sort Groups: 3  Sort Method: quicksort  Average Memory: 26kB  Peak Memory: 26kB
+        Buffers: shared hit=70
+        ->  Nested Loop Left Join  (cost=0.85..129.18 rows=36 width=14) (actual time=0.006..0.029 rows=90.00 loops=1)
+              Buffers: shared hit=70
+              ->  Index Scan using extension_versions_one_latest on extension_versions  (cost=0.42..92.64 rows=8 width=20) (actual time=0.003..0.007 rows=20.00 loops=1)
+                    Index Cond: (extension_id = ANY ('{150002,150005,150019,150027,150036,150039,150048,150050,150053,150055,150060,150064,150068,150079,150080,150084,150085,150095,150097,150105}'::bigint[]))
+                    Index Searches: 2
+                    Buffers: shared hit=9
+              ->  Index Only Scan using version_pg_support_pkey on version_pg_support  (cost=0.43..4.52 rows=5 width=10) (actual time=0.001..0.001 rows=4.50 loops=20)
+                    Index Cond: (version_id = extension_versions.id)
+                    Heap Fetches: 0
+                    Index Searches: 20
+                    Buffers: shared hit=61
+Planning:
+  Buffers: shared hit=16
+Planning Time: 0.059 ms
+Execution Time: 0.056 ms
+
+=== facet: GET /v1/extensions?category=scheduling (deep page)
+--- query 1 (0.055 ms)
+SELECT extensions.id, extensions.name, extensions.summary, extensions.category, extensions.license, extensions.homepage, extensions.repository, extensions.source, extensions.created_at, extensions.updated_at, %(param_1)s AS score 
+FROM extensions 
+WHERE extensions.category = %(category_1)s::VARCHAR AND extensions.name > %(name_1)s::VARCHAR ORDER BY extensions.name 
+ LIMIT %(param_2)s::INTEGER
+Limit  (cost=0.42..41.03 rows=21 width=205) (actual time=0.011..0.043 rows=21.00 loops=1)
+  Buffers: shared hit=37
+  ->  Index Scan using extensions_name_key on extensions  (cost=0.42..5562.10 rows=2876 width=205) (actual time=0.011..0.043 rows=21.00 loops=1)
+        Index Cond: (name > 'ext_150000'::text)
+        Filter: (category = 'scheduling'::text)
+        Rows Removed by Filter: 336
+        Index Searches: 1
+        Buffers: shared hit=37
+Planning Time: 0.014 ms
+Execution Time: 0.055 ms
+--- query 2 (0.052 ms)
+SELECT extension_versions.extension_id, extension_versions.version, array_remove(array_agg(DISTINCT version_pg_support.pg_major), NULL) AS array_remove_1 
+FROM extension_versions LEFT OUTER JOIN version_pg_support ON version_pg_support.version_id = extension_versions.id 
+WHERE extension_versions.is_latest AND extension_versions.extension_id IN (%(extension_id_1_1)s::BIGINT, %(extension_id_1_2)s::BIGINT, %(extension_id_1_3)s::BIGINT, %(extension_id_1_4)s::BIGINT, %(extension_id_1_5)s::BIGINT, %(extension_id_1_6)s::BIGINT, %(extension_id_1_7)s::BIGINT, %(extension_id_1_8)s::BIGINT, %(extension_id_1_9)s::BIGINT, %(extension_id_1_10)s::BIGINT, %(extension_id_1_11)s::BIGINT, %(extension_id_1_12)s::BIGINT, %(extension_id_1_13)s::BIGINT, %(extension_id_1_14)s::BIGINT, %(extension_id_1_15)s::BIGINT, %(extension_id_1_16)s::BIGINT, %(extension_id_1_17)s::BIGINT, %(extension_id_1_18)s::BIGINT, %(extension_id_1_19)s::BIGINT, %(extension_id_1_20)s::BIGINT) GROUP BY extension_versions.extension_id, extension_versions.version
+GroupAggregate  (cost=16.94..130.57 rows=8 width=44) (actual time=0.021..0.046 rows=20.00 loops=1)
+  Group Key: extension_versions.extension_id, extension_versions.version
+  Buffers: shared hit=75
+  ->  Incremental Sort  (cost=16.94..130.18 rows=36 width=14) (actual time=0.019..0.037 rows=87.00 loops=1)
+        Sort Key: extension_versions.extension_id, extension_versions.version, version_pg_support.pg_major
+        Presorted Key: extension_versions.extension_id
+        Full-sort Groups: 3  Sort Method: quicksort  Average Memory: 26kB  Peak Memory: 26kB
+        Buffers: shared hit=75
+        ->  Nested Loop Left Join  (cost=0.85..129.18 rows=36 width=14) (actual time=0.004..0.029 rows=87.00 loops=1)
+              Buffers: shared hit=75
+              ->  Index Scan using extension_versions_one_latest on extension_versions  (cost=0.42..92.64 rows=8 width=20) (actual time=0.002..0.008 rows=20.00 loops=1)
+                    Index Cond: (extension_id = ANY ('{150017,150034,150051,150068,150085,150102,150119,150136,150153,150170,150187,150204,150221,150238,150255,150272,150289,150306,150323,150340}'::bigint[]))
+                    Index Searches: 2
+                    Buffers: shared hit=14
+              ->  Index Only Scan using version_pg_support_pkey on version_pg_support  (cost=0.43..4.52 rows=5 width=10) (actual time=0.001..0.001 rows=4.35 loops=20)
+                    Index Cond: (version_id = extension_versions.id)
+                    Heap Fetches: 0
+                    Index Searches: 20
+                    Buffers: shared hit=61
+Planning:
+  Buffers: shared hit=16
+Planning Time: 0.051 ms
+Execution Time: 0.052 ms
+
+=== rare filter: GET /v1/extensions?pg=19&format=deb
+--- query 1 (11.298 ms)
+SELECT extensions.id, extensions.name, extensions.summary, extensions.category, extensions.license, extensions.homepage, extensions.repository, extensions.source, extensions.created_at, extensions.updated_at, %(param_1)s AS score 
+FROM extensions 
+WHERE EXISTS (SELECT * 
+FROM extension_versions, packages 
+WHERE extension_versions.extension_id = extensions.id AND packages.version_id = extension_versions.id AND packages.format = %(format_1)s AND packages.pg_major = %(pg_major_1)s::SMALLINT) ORDER BY extensions.name 
+ LIMIT %(param_2)s::INTEGER
+Limit  (cost=1.27..13363.97 rows=21 width=205) (actual time=0.187..11.288 rows=21.00 loops=1)
+  Buffers: shared hit=57042
+  ->  Nested Loop Semi Join  (cost=1.27..477876.99 rows=751 width=205) (actual time=0.187..11.287 rows=21.00 loops=1)
+        Buffers: shared hit=57042
+        ->  Index Scan using extensions_name_key on extensions  (cost=0.42..22120.20 rows=200000 width=173) (actual time=0.004..0.939 rows=4914.00 loops=1)
+              Index Searches: 1
+              Buffers: shared hit=452
+        ->  Nested Loop  (cost=0.85..2.27 rows=1 width=8) (actual time=0.002..0.002 rows=0.00 loops=4914)
+              Buffers: shared hit=56590
+              ->  Index Scan using extension_versions_extension_id_version_key on extension_versions  (cost=0.42..0.59 rows=3 width=16) (actual time=0.001..0.001 rows=2.50 loops=4914)
+                    Index Cond: (extension_id = extensions.id)
+                    Index Searches: 4914
+                    Buffers: shared hit=19704
+              ->  Index Only Scan using packages_version_id_pg_major_format_repository_key on packages  (cost=0.43..0.55 rows=1 width=8) (actual time=0.000..0.000 rows=0.00 loops=12295)
+                    Index Cond: ((version_id = extension_versions.id) AND (pg_major = '19'::smallint) AND (format = 'deb'::package_format))
+                    Heap Fetches: 0
+                    Index Searches: 12295
+                    Buffers: shared hit=36886
+Planning:
+  Buffers: shared hit=32
+Planning Time: 0.100 ms
+Execution Time: 11.298 ms
+--- query 2 (0.096 ms)
+SELECT extension_versions.extension_id, extension_versions.version, array_remove(array_agg(DISTINCT version_pg_support.pg_major), NULL) AS array_remove_1 
+FROM extension_versions LEFT OUTER JOIN version_pg_support ON version_pg_support.version_id = extension_versions.id 
+WHERE extension_versions.is_latest AND extension_versions.extension_id IN (%(extension_id_1_1)s::BIGINT, %(extension_id_1_2)s::BIGINT, %(extension_id_1_3)s::BIGINT, %(extension_id_1_4)s::BIGINT, %(extension_id_1_5)s::BIGINT, %(extension_id_1_6)s::BIGINT, %(extension_id_1_7)s::BIGINT, %(extension_id_1_8)s::BIGINT, %(extension_id_1_9)s::BIGINT, %(extension_id_1_10)s::BIGINT, %(extension_id_1_11)s::BIGINT, %(extension_id_1_12)s::BIGINT, %(extension_id_1_13)s::BIGINT, %(extension_id_1_14)s::BIGINT, %(extension_id_1_15)s::BIGINT, %(extension_id_1_16)s::BIGINT, %(extension_id_1_17)s::BIGINT, %(extension_id_1_18)s::BIGINT, %(extension_id_1_19)s::BIGINT, %(extension_id_1_20)s::BIGINT) GROUP BY extension_versions.extension_id, extension_versions.version
+GroupAggregate  (cost=16.94..130.57 rows=8 width=44) (actual time=0.035..0.086 rows=20.00 loops=1)
+  Group Key: extension_versions.extension_id, extension_versions.version
+  Buffers: shared hit=120
+  ->  Incremental Sort  (cost=16.94..130.18 rows=36 width=14) (actual time=0.032..0.074 rows=109.00 loops=1)
+        Sort Key: extension_versions.extension_id, extension_versions.version, version_pg_support.pg_major
+        Presorted Key: extension_versions.extension_id
+        Full-sort Groups: 4  Sort Method: quicksort  Average Memory: 26kB  Peak Memory: 26kB
+        Buffers: shared hit=120
+        ->  Nested Loop Left Join  (cost=0.85..129.18 rows=36 width=14) (actual time=0.008..0.060 rows=109.00 loops=1)
+              Buffers: shared hit=120
+              ->  Index Scan using extension_versions_one_latest on extension_versions  (cost=0.42..92.64 rows=8 width=20) (actual time=0.005..0.027 rows=20.00 loops=1)
+                    Index Cond: (extension_id = ANY ('{76,161,486,973,1362,1600,1825,1986,2390,2554,2633,2946,3274,3350,3505,4064,4292,4524,4761,4838}'::bigint[]))
+                    Index Searches: 13
+                    Buffers: shared hit=59
+              ->  Index Only Scan using version_pg_support_pkey on version_pg_support  (cost=0.43..4.52 rows=5 width=10) (actual time=0.001..0.001 rows=5.45 loops=20)
+                    Index Cond: (version_id = extension_versions.id)
+                    Heap Fetches: 0
+                    Index Searches: 20
+                    Buffers: shared hit=61
+Planning:
+  Buffers: shared hit=16
+Planning Time: 0.082 ms
+Execution Time: 0.096 ms
+
+=== rare filter: GET /v1/extensions?pg=19
+--- query 1 (10.533 ms)
+SELECT extensions.id, extensions.name, extensions.summary, extensions.category, extensions.license, extensions.homepage, extensions.repository, extensions.source, extensions.created_at, extensions.updated_at, %(param_1)s AS score 
+FROM extensions 
+WHERE EXISTS (SELECT * 
+FROM extension_versions, version_pg_support 
+WHERE extension_versions.extension_id = extensions.id AND version_pg_support.version_id = extension_versions.id AND version_pg_support.pg_major = %(pg_major_1)s::SMALLINT) ORDER BY extensions.name 
+ LIMIT %(param_2)s::INTEGER
+Limit  (cost=1.27..12209.32 rows=21 width=205) (actual time=0.168..10.525 rows=21.00 loops=1)
+  Buffers: shared hit=57042
+  ->  Nested Loop Semi Join  (cost=1.27..480765.70 rows=827 width=205) (actual time=0.168..10.524 rows=21.00 loops=1)
+        Buffers: shared hit=57042
+        ->  Index Scan using extensions_name_key on extensions  (cost=0.42..22120.20 rows=200000 width=173) (actual time=0.004..0.456 rows=4914.00 loops=1)
+              Index Searches: 1
+              Buffers: shared hit=452
+        ->  Nested Loop  (cost=0.85..2.28 rows=1 width=8) (actual time=0.002..0.002 rows=0.00 loops=4914)
+              Buffers: shared hit=56590
+              ->  Index Scan using extension_versions_extension_id_version_key on extension_versions  (cost=0.42..0.59 rows=3 width=16) (actual time=0.001..0.001 rows=2.50 loops=4914)
+                    Index Cond: (extension_id = extensions.id)
+                    Index Searches: 4914
+                    Buffers: shared hit=19704
+              ->  Index Only Scan using version_pg_support_pkey on version_pg_support  (cost=0.43..0.56 rows=1 width=8) (actual time=0.000..0.000 rows=0.00 loops=12295)
+                    Index Cond: ((version_id = extension_versions.id) AND (pg_major = '19'::smallint))
+                    Heap Fetches: 0
+                    Index Searches: 12295
+                    Buffers: shared hit=36886
+Planning:
+  Buffers: shared hit=32
+Planning Time: 0.093 ms
+Execution Time: 10.533 ms
+--- query 2 (0.072 ms)
+SELECT extension_versions.extension_id, extension_versions.version, array_remove(array_agg(DISTINCT version_pg_support.pg_major), NULL) AS array_remove_1 
+FROM extension_versions LEFT OUTER JOIN version_pg_support ON version_pg_support.version_id = extension_versions.id 
+WHERE extension_versions.is_latest AND extension_versions.extension_id IN (%(extension_id_1_1)s::BIGINT, %(extension_id_1_2)s::BIGINT, %(extension_id_1_3)s::BIGINT, %(extension_id_1_4)s::BIGINT, %(extension_id_1_5)s::BIGINT, %(extension_id_1_6)s::BIGINT, %(extension_id_1_7)s::BIGINT, %(extension_id_1_8)s::BIGINT, %(extension_id_1_9)s::BIGINT, %(extension_id_1_10)s::BIGINT, %(extension_id_1_11)s::BIGINT, %(extension_id_1_12)s::BIGINT, %(extension_id_1_13)s::BIGINT, %(extension_id_1_14)s::BIGINT, %(extension_id_1_15)s::BIGINT, %(extension_id_1_16)s::BIGINT, %(extension_id_1_17)s::BIGINT, %(extension_id_1_18)s::BIGINT, %(extension_id_1_19)s::BIGINT, %(extension_id_1_20)s::BIGINT) GROUP BY extension_versions.extension_id, extension_versions.version
+GroupAggregate  (cost=16.94..130.57 rows=8 width=44) (actual time=0.024..0.066 rows=20.00 loops=1)
+  Group Key: extension_versions.extension_id, extension_versions.version
+  Buffers: shared hit=120
+  ->  Incremental Sort  (cost=16.94..130.18 rows=36 width=14) (actual time=0.021..0.055 rows=109.00 loops=1)
+        Sort Key: extension_versions.extension_id, extension_versions.version, version_pg_support.pg_major
+        Presorted Key: extension_versions.extension_id
+        Full-sort Groups: 4  Sort Method: quicksort  Average Memory: 26kB  Peak Memory: 26kB
+        Buffers: shared hit=120
+        ->  Nested Loop Left Join  (cost=0.85..129.18 rows=36 width=14) (actual time=0.005..0.043 rows=109.00 loops=1)
+              Buffers: shared hit=120
+              ->  Index Scan using extension_versions_one_latest on extension_versions  (cost=0.42..92.64 rows=8 width=20) (actual time=0.003..0.019 rows=20.00 loops=1)
+                    Index Cond: (extension_id = ANY ('{76,161,486,973,1362,1600,1825,1986,2390,2554,2633,2946,3274,3350,3505,4064,4292,4524,4761,4838}'::bigint[]))
+                    Index Searches: 13
+                    Buffers: shared hit=59
+              ->  Index Only Scan using version_pg_support_pkey on version_pg_support  (cost=0.43..4.52 rows=5 width=10) (actual time=0.001..0.001 rows=5.45 loops=20)
+                    Index Cond: (version_id = extension_versions.id)
+                    Heap Fetches: 0
+                    Index Searches: 20
+                    Buffers: shared hit=61
+Planning:
+  Buffers: shared hit=16
+Planning Time: 0.058 ms
+Execution Time: 0.072 ms
+
+=== rare facet: GET /v1/extensions?category=graph
+--- query 1 (3.761 ms)
+SELECT extensions.id, extensions.name, extensions.summary, extensions.category, extensions.license, extensions.homepage, extensions.repository, extensions.source, extensions.created_at, extensions.updated_at, %(param_1)s AS score 
+FROM extensions 
+WHERE extensions.category = %(category_1)s::VARCHAR ORDER BY extensions.name 
+ LIMIT %(param_2)s::INTEGER
+Limit  (cost=0.42..3105.10 rows=21 width=205) (actual time=0.188..3.756 rows=21.00 loops=1)
+  Buffers: shared hit=1971
+  ->  Index Scan using extensions_name_key on extensions  (cost=0.42..22620.20 rows=153 width=205) (actual time=0.187..3.755 rows=21.00 loops=1)
+        Filter: (category = 'graph'::text)
+        Rows Removed by Filter: 20979
+        Index Searches: 1
+        Buffers: shared hit=1971
+Planning Time: 0.017 ms
+Execution Time: 3.761 ms
+--- query 2 (0.122 ms)
+SELECT extension_versions.extension_id, extension_versions.version, array_remove(array_agg(DISTINCT version_pg_support.pg_major), NULL) AS array_remove_1 
+FROM extension_versions LEFT OUTER JOIN version_pg_support ON version_pg_support.version_id = extension_versions.id 
+WHERE extension_versions.is_latest AND extension_versions.extension_id IN (%(extension_id_1_1)s::BIGINT, %(extension_id_1_2)s::BIGINT, %(extension_id_1_3)s::BIGINT, %(extension_id_1_4)s::BIGINT, %(extension_id_1_5)s::BIGINT, %(extension_id_1_6)s::BIGINT, %(extension_id_1_7)s::BIGINT, %(extension_id_1_8)s::BIGINT, %(extension_id_1_9)s::BIGINT, %(extension_id_1_10)s::BIGINT, %(extension_id_1_11)s::BIGINT, %(extension_id_1_12)s::BIGINT, %(extension_id_1_13)s::BIGINT, %(extension_id_1_14)s::BIGINT, %(extension_id_1_15)s::BIGINT, %(extension_id_1_16)s::BIGINT, %(extension_id_1_17)s::BIGINT, %(extension_id_1_18)s::BIGINT, %(extension_id_1_19)s::BIGINT, %(extension_id_1_20)s::BIGINT) GROUP BY extension_versions.extension_id, extension_versions.version
+GroupAggregate  (cost=16.94..130.57 rows=8 width=44) (actual time=0.051..0.102 rows=20.00 loops=1)
+  Group Key: extension_versions.extension_id, extension_versions.version
+  Buffers: shared hit=141
+  ->  Incremental Sort  (cost=16.94..130.18 rows=36 width=14) (actual time=0.048..0.090 rows=90.00 loops=1)
+        Sort Key: extension_versions.extension_id, extension_versions.version, version_pg_support.pg_major
+        Presorted Key: extension_versions.extension_id
+        Full-sort Groups: 3  Sort Method: quicksort  Average Memory: 26kB  Peak Memory: 26kB
+        Buffers: shared hit=141
+        ->  Nested Loop Left Join  (cost=0.85..129.18 rows=36 width=14) (actual time=0.009..0.074 rows=90.00 loops=1)
+              Buffers: shared hit=141
+              ->  Index Scan using extension_versions_one_latest on extension_versions  (cost=0.42..92.64 rows=8 width=20) (actual time=0.005..0.036 rows=20.00 loops=1)
+                    Index Cond: (extension_id = ANY ('{1000,2000,3000,4000,5000,6000,7000,8000,9000,10000,11000,12000,13000,14000,15000,16000,17000,18000,19000,20000}'::bigint[]))
+                    Index Searches: 20
+                    Buffers: shared hit=80
+              ->  Index Only Scan using version_pg_support_pkey on version_pg_support  (cost=0.43..4.52 rows=5 width=10) (actual time=0.001..0.002 rows=4.50 loops=20)
+                    Index Cond: (version_id = extension_versions.id)
+                    Heap Fetches: 0
+                    Index Searches: 20
+                    Buffers: shared hit=61
+Planning:
+  Buffers: shared hit=16
+Planning Time: 0.089 ms
+Execution Time: 0.122 ms
+
+=== matrix: GET /v1/compatibility (deep page)
+--- query 1 (0.014 ms)
+SELECT extensions.id, extensions.name 
+FROM extensions 
+WHERE extensions.name > %(name_1)s::VARCHAR ORDER BY extensions.name 
+ LIMIT %(param_1)s::INTEGER
+Limit  (cost=0.42..2.80 rows=21 width=19) (actual time=0.009..0.012 rows=21.00 loops=1)
+  Buffers: shared hit=5
+  ->  Index Scan using extensions_name_key on extensions  (cost=0.42..5442.08 rows=48009 width=19) (actual time=0.009..0.011 rows=21.00 loops=1)
+        Index Cond: (name > 'ext_150000'::text)
+        Index Searches: 1
+        Buffers: shared hit=5
+Planning Time: 0.012 ms
+Execution Time: 0.014 ms
+--- query 2 (0.087 ms)
+SELECT DISTINCT ON (extension_versions.extension_id, version_pg_support.pg_major) extension_versions.extension_id, version_pg_support.pg_major, extension_versions.version 
+FROM extension_versions JOIN version_pg_support ON version_pg_support.version_id = extension_versions.id 
+WHERE extension_versions.extension_id IN (%(extension_id_1_1)s::BIGINT, %(extension_id_1_2)s::BIGINT, %(extension_id_1_3)s::BIGINT, %(extension_id_1_4)s::BIGINT, %(extension_id_1_5)s::BIGINT, %(extension_id_1_6)s::BIGINT, %(extension_id_1_7)s::BIGINT, %(extension_id_1_8)s::BIGINT, %(extension_id_1_9)s::BIGINT, %(extension_id_1_10)s::BIGINT, %(extension_id_1_11)s::BIGINT, %(extension_id_1_12)s::BIGINT, %(extension_id_1_13)s::BIGINT, %(extension_id_1_14)s::BIGINT, %(extension_id_1_15)s::BIGINT, %(extension_id_1_16)s::BIGINT, %(extension_id_1_17)s::BIGINT, %(extension_id_1_18)s::BIGINT, %(extension_id_1_19)s::BIGINT, %(extension_id_1_20)s::BIGINT) AND version_pg_support.pg_major IN (%(pg_major_1_1)s::SMALLINT, %(pg_major_1_2)s::SMALLINT, %(pg_major_1_3)s::SMALLINT, %(pg_major_1_4)s::SMALLINT, %(pg_major_1_5)s::SMALLINT) ORDER BY extension_versions.extension_id, version_pg_support.pg_major, extension_versions.is_latest DESC, extension_versions.id DESC
+Unique  (cost=26.18..1549.76 rows=167 width=23) (actual time=0.025..0.080 rows=73.00 loops=1)
+  Buffers: shared hit=158
+  ->  Incremental Sort  (cost=26.18..1548.92 rows=167 width=23) (actual time=0.025..0.075 rows=136.00 loops=1)
+        Sort Key: extension_versions.extension_id, version_pg_support.pg_major, extension_versions.is_latest DESC, extension_versions.id DESC
+        Presorted Key: extension_versions.extension_id
+        Full-sort Groups: 4  Sort Method: quicksort  Average Memory: 26kB  Peak Memory: 26kB
+        Buffers: shared hit=158
+        ->  Nested Loop  (cost=0.85..1544.40 rows=167 width=23) (actual time=0.006..0.053 rows=136.00 loops=1)
+              Buffers: shared hit=158
+              ->  Index Scan using extension_versions_extension_id_version_key on extension_versions  (cost=0.42..198.54 rows=61 width=21) (actual time=0.003..0.005 rows=51.00 loops=1)
+                    Index Cond: (extension_id = ANY ('{150001,150002,150003,150004,150005,150006,150007,150008,150009,150010,150011,150012,150013,150014,150015,150016,150017,150018,150019,150020}'::bigint[]))
+                    Index Searches: 1
+                    Buffers: shared hit=4
+              ->  Index Only Scan using version_pg_support_pkey on version_pg_support  (cost=0.43..22.03 rows=3 width=10) (actual time=0.001..0.001 rows=2.67 loops=51)
+                    Index Cond: ((version_id = extension_versions.id) AND (pg_major = ANY ('{14,15,16,17,18}'::smallint[])))
+                    Heap Fetches: 0
+                    Index Searches: 51
+                    Buffers: shared hit=154
+Planning:
+  Buffers: shared hit=32
+Planning Time: 0.069 ms
+Execution Time: 0.087 ms
