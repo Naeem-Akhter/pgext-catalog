@@ -1,5 +1,10 @@
 # pgext-catalog
 
+[![CI](https://github.com/Naeem-Akhter/pgext-catalog/actions/workflows/ci.yml/badge.svg)](https://github.com/Naeem-Akhter/pgext-catalog/actions/workflows/ci.yml)
+
+**Live:** [pgext-catalog.onrender.com/docs](https://pgext-catalog.onrender.com/docs)
+(free tier: the first request after ~15 idle minutes takes about a minute to wake it).
+
 A public REST API cataloguing **PostgreSQL extensions**: what they do, their versions, which
 PostgreSQL majors each version supports, and the `deb`/`rpm` packages that ship them. It
 works like a small app store backend: browse, search, filter by "runs on my PG", see a
@@ -147,7 +152,10 @@ to `FORWARDED_ALLOW_IPS`, so `X-Forwarded-For` can't be spoofed to dodge limits.
 the same algorithm as an atomic Redis Lua script, or limiting at the edge.
 
 **HTTP caching.** Detail endpoints send a strong `ETag` (hash of the response bytes, so it is
-correct by construction) and answer `If-None-Match` with `304`. Lists use a short
+correct by construction) and answer `If-None-Match` with `304`. The comparison is *weak*,
+as RFC 9110 requires: the live deployment showed Render's compressing edge rewriting the
+ETag to `W/"..."`, and an exact string match would have meant 304 was never served in
+production. `HEAD` is answered for every `GET` route. Lists use a short
 `Cache-Control: public, max-age=60`. Writes return `no-store`, `201 + Location`, and `204`
 for deletes.
 
