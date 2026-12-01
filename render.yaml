@@ -1,0 +1,21 @@
+# Render Blueprint: New > Blueprint > pick this repo. Render builds the Dockerfile; the
+# container runs migrations, seeds an empty catalogue, then starts uvicorn on $PORT.
+services:
+  - type: web
+    name: pgext-catalog
+    runtime: docker
+    plan: free
+    # Put this in the same region as the Neon project (Neon aws-eu-central-1 = Frankfurt):
+    # every query crosses that link, so a transatlantic hop adds ~100 ms per request.
+    region: frankfurt
+    healthCheckPath: /readyz
+    autoDeploy: true
+    envVars:
+      # Neon's *direct* connection string (host without "-pooler"). Prompted for on first
+      # deploy and never committed.
+      - key: PGEXT_DATABASE_URL
+        sync: false
+      # Render's load balancer is the only thing that can reach the container, and its
+      # addresses aren't fixed, so trust X-Forwarded-For from any peer here (and only here).
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"
