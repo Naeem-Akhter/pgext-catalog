@@ -1,3 +1,271 @@
 # pgext-catalog
 
-REST API for browsing PostgreSQL extensions, their versions and packages.
+A public REST API cataloguing **PostgreSQL extensions**: what they do, their versions, which
+PostgreSQL majors each version supports, and the `deb`/`rpm` packages that ship them. It
+works like a small app store backend: browse, search, filter by "runs on my PG", see a
+compatibility matrix, and publish new versions through an authenticated write API.
+
+FastAPI · PostgreSQL 18 · SQLAlchemy 2 + psycopg 3 · Alembic · Prometheus · pytest · Docker
+
+```text
+GET  /v1/extensions?q=vector&pg=18&format=deb     search + filters, cursor-paginated
+GET  /v1/extensions/{name}                        detail: versions, PG support, packages (ETag)
+GET  /v1/extensions/{name}/versions               newest first
+GET  /v1/extensions/{name}/compatibility          version x PG-major matrix + recommendation
+GET  /v1/compatibility?pg=17&pg=18                catalogue-wide matrix
+GET  /v1/categories                               facet counts
+POST/PATCH/DELETE /v1/extensions[/{name}]         API key required
+POST/DELETE /v1/extensions/{name}/versions[/{v}]  API key required
+GET  /healthz  /readyz  /metrics  /docs
+```
+
+## Quick start
+
+```bash
+docker compose up -d --build --wait      # Postgres on :5433, API on :8000, migrated + seeded
+open http://127.0.0.1:8000/docs          # interactive OpenAPI docs
+```
+
+```bash
+curl -s 'http://127.0.0.1:8000/v1/extensions?q=partition&limit=2' | jq
+curl -s  http://127.0.0.1:8000/v1/extensions/pgaudit/compatibility | jq .recommended
+# {"14": "1.6.3", "15": "1.7.1", "16": "16.1", "17": "17.1", "18": "18.0"}
+```
+
+Writes need an API key. Keys are created with the admin CLI and shown once:
+
+```bash
+KEY=$(docker compose exec -T api pgext-catalog create-key "my laptop")
+curl -s -X POST http://127.0.0.1:8000/v1/extensions/pg_cron/versions \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"version": "1.6.8", "pg_majors": [16, 17, 18],
+       "packages": [{"pg_major": 18, "format": "deb", "repository": "pgdg-apt",
+                     "package_name": "postgresql-18-cron"}]}'
+```
+
+Tests (unit and integration, against a real throwaway Postgres):
+
+```bash
+docker compose --profile test run --rm --build tests
+```
+
+## Data model
+
+```mermaid
+erDiagram
+    extensions ||--o{ extension_versions : has
+    extension_versions ||--|{ version_pg_support : "runs on"
+    version_pg_support ||--o{ packages : "shipped as"
+    extensions {
+        bigint id PK
+        text name UK "CHECK: valid extension identifier"
+        text summary
+        text category
+        tsvector search "GENERATED, weighted A/B/C"
+    }
+    extension_versions {
+        bigint id PK
+        bigint extension_id FK
+        text version "UNIQUE (extension_id, version)"
+        bool is_latest "partial UNIQUE: one latest per extension"
+    }
+    version_pg_support {
+        bigint version_id PK
+        smallint pg_major PK
+    }
+    packages {
+        bigint version_id FK
+        smallint pg_major FK
+        enum format "deb | rpm"
+        text repository
+        text package_name
+    }
+```
+
+The database enforces the invariants, not the application code:
+
+* **One latest version per extension**: a partial unique index,
+  `UNIQUE (extension_id) WHERE is_latest`. A buggy code path or a race between two publishes
+  fails loudly instead of leaving two "latest" rows.
+* **No package for a PG major the version doesn't support**: `packages(version_id, pg_major)`
+  is a *composite* foreign key to `version_pg_support`, not just a FK to the version. The
+  query planner benefits too (see tuning below).
+* **Search vector cannot drift**: `search` is a `GENERATED ALWAYS ... STORED` column, so no
+  trigger or app code has to remember to update it.
+* `CHECK` constraints mirror the Pydantic validation, so the API returns precise 422s and the
+  database stays clean even for writes that bypass the API.
+* **Version ordering**: extension version strings aren't comparable (pgaudit goes
+  `1.7.1 → 16.1`; `bundled` for contrib), so "newest" means *publication order*, like a store
+  revision number, plus an explicit `is_latest` flag.
+
+## API design decisions
+
+**Errors: one shape, everywhere.** Every non-2xx response is an
+[RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem document
+(`application/problem+json`), including 404s for unknown routes, 405s, validation errors and
+unhandled exceptions. Clients write one error handler. Validation errors list each field:
+
+```json
+{"type": "/problems/validation-error", "title": "Unprocessable Entity", "status": 422,
+ "detail": "Request validation failed.", "instance": "/v1/extensions",
+ "request_id": "7f04c56e...", "errors": [{"location": "query.limit",
+ "message": "Input should be greater than or equal to 1", "code": "greater_than_equal"}]}
+```
+
+500s never leak stack traces or SQL. The `request_id` (also in the `X-Request-ID` header
+and the JSON access log) links the response to the logged traceback.
+
+**Keyset pagination, not OFFSET.** `OFFSET n` makes Postgres produce and discard `n` rows,
+so deep pages get slower in proportion to depth, and rows inserted between requests shift
+pages (you get duplicates or gaps). The cursor holds the sort key of the last row, and the
+next page is `WHERE name > $last ORDER BY name LIMIT n+1`, which an index answers directly.
+Search pages by `(rank DESC, name)`. Cursors are opaque base64 and bound to the
+query's filters, so reusing one on a different query returns 400 instead of a confusing page.
+Fetching `limit + 1` rows tells us whether a next page exists without a `COUNT(*)`. The next
+link is also in a `Link: <...>; rel="next"` header. A test inserts a row mid-pagination and
+asserts no duplicates.
+
+**Search.** `websearch_to_tsquery` accepts what users type (`"exact phrase"`, `or`,
+`-exclude`) and never raises on hostile input; a test throws `'`, `&|!:*` and `\` at it.
+Names are indexed with the `simple` config (no stemming, so `pgvector` stays `pgvector`, and
+`_` splits tokens so `statements` finds `pg_stat_statements`). Prose is indexed with
+`english`. The query ORs both parses, and weights rank name above summary above description.
+
+**Auth.** Reads are public. Writes need `Authorization: Bearer pgx_<prefix>_<secret>`.
+Only `sha256(secret)` is stored. A fast hash is right here: the secret is 256 random bits,
+so there is nothing to brute-force, and bcrypt would only add latency to every request.
+Lookup is by the indexed prefix, and comparison is constant-time. Keys can be revoked, and
+`last_used_at` is updated at most once a minute to avoid a write per request. A key sent on
+a *read* is also verified; otherwise a made-up key would get the higher rate limit.
+
+**Rate limiting.** A token bucket per client (verified API key, else client IP): 120/min
+anonymous, 600/min with a key. Unlike fixed windows it allows short bursts without a
+"double burst" at window edges. Responses carry `RateLimit-Limit/Remaining/Reset`, and a 429
+adds `Retry-After`. The client IP comes from uvicorn's proxy-header handling, restricted
+to `FORWARDED_ALLOW_IPS`, so `X-Forwarded-For` can't be spoofed to dodge limits.
+*Known limitation:* buckets are in-process, so N replicas means N× the limit. The fix is
+the same algorithm as an atomic Redis Lua script, or limiting at the edge.
+
+**HTTP caching.** Detail endpoints send a strong `ETag` (hash of the response bytes, so it is
+correct by construction) and answer `If-None-Match` with `304`. Lists use a short
+`Cache-Control: public, max-age=60`. Writes return `no-store`, `201 + Location`, and `204`
+for deletes.
+
+**Observability.** One raw-ASGI middleware handles request IDs, JSON access logs and Prometheus
+metrics: `pgext_http_requests_total{method,route,status}`,
+`pgext_http_request_duration_seconds` and `pgext_http_requests_in_flight`. Metrics are labelled
+by **route template** (`/v1/extensions/{name}`), never the raw path, because raw paths are
+unbounded user input and would explode Prometheus cardinality (tested). `/readyz` checks the
+database; `/healthz` checks only the process.
+
+**Operational defaults.** A per-connection `statement_timeout` (5 s) means a pathological
+query can't pin a pool slot. Migrations set `lock_timeout` and build indexes
+`CONCURRENTLY` so they can run against a live database. The container runs as non-root, and
+config is env-only (`PGEXT_*`).
+
+## Query tuning
+
+Plans on ~60 seed rows say nothing: everything is a seq scan and fast. So
+`scripts/bench.sh` builds a **200k-extension synthetic catalogue** (500k versions, 2.25M
+PG-support rows, 1.5M packages), migrated only to `0001`, which has constraint indexes
+only. It then runs `EXPLAIN (ANALYZE, BUFFERS)` on the **exact SQL the API emits**:
+`scripts/explain_queries.py` calls the real repository functions and captures statements
+via a SQLAlchemy event, so the benchmark can't drift from the code. Then it migrates to
+`0002` (query indexes), re-runs `ANALYZE`, and measures again. Full plans:
+[`docs/tuning/before.txt`](docs/tuning/before.txt), [`docs/tuning/after.txt`](docs/tuning/after.txt).
+
+The data is deliberately skewed: one category holds 0.1% of rows, and a brand-new
+**PG 19** is supported by only 0.5% of extensions. That models release day, when
+everyone starts asking `?pg=19` and almost nothing matches yet.
+
+| Request (main query) | Before (0001) | After (0002) | What changed |
+|---|---|---|---|
+| `?q=vector similarity` | 33.9 ms, 16,018 buffers (14,730 from disk) | **6.5 ms**, 4,977 buffers | Seq scan → bitmap scan on `extensions_search_gin` |
+| `?pg=19&format=deb` | 52.0 ms → **11.3 ms** by rewrite, 57,042 buffers | **2.8 ms**, 8,032 buffers | Query rewrite (below), then `packages_format_pg_major` |
+| `?pg=19` | 10.5 ms, 57,042 buffers | **3.2 ms**, 8,032 buffers | Driven from `version_pg_support_pg_major` instead of walking all names |
+| `?category=graph` (rare) | 3.8 ms, 1,971 buffers | **0.015 ms**, 24 buffers | `extensions_category_name` serves filter *and* sort |
+| `?pg=18&format=deb` (common), deep page | 0.27 ms | 0.31 ms | No change, and none needed |
+| `?category=scheduling` (common), deep page | 0.055 ms | 0.041 ms | No change, and none needed |
+| `/v1/compatibility`, deep page | 0.014 ms + 0.09 ms | same | `DISTINCT ON` over PK/unique indexes |
+
+What the numbers taught (and how I chose the indexes):
+
+1. **Selectivity decides, not "is it filtered".** For *common* filters, the planner walks
+   the `name` index in order and probes each row with PK lookups. With 20 matches needed
+   and most rows matching, it stops after a few dozen rows, so no new index helps. For *rare*
+   values the same plan walks all 200k names to find 20 matches. Each index in `0002` exists
+   for one selective access path, and `pg_stat_user_indexes` confirmed all four were used.
+2. **Constraints enable query rewrites.** With `?pg=19&format=deb` the API originally sent two
+   `EXISTS` subqueries. The composite FK `packages(version_id, pg_major) →
+   version_pg_support` guarantees a PG-19 package implies PG-19 support, so the first check is
+   redundant. Dropping it cut the unindexed time **52 → 11 ms** and the indexed time
+   5.4 → 2.8 ms.
+3. **Don't select what you don't show.** The list query originally loaded the `search`
+   tsvector and `description` for every row. They are now `deferred` in the ORM mapping.
+4. **N+1 avoided by construction.** A page of 20 extensions loads its latest versions and PG
+   majors in one `= ANY(...)` query served by the partial `extension_versions_one_latest`
+   index (0.05–0.15 ms), not 20 queries.
+5. **Remaining cost in search** (6.5 ms) is `ts_rank` reading the tsvector of ~5.8k matching
+   rows to sort them. Next steps, if needed: a RUM index (ranking from the index) or ranking
+   only the top-N GIN candidates.
+
+Reproduce: `./scripts/bench.sh` (about 1 minute).
+
+## Deploy (Render + Neon, free tiers)
+
+The app is a single stateless container. The database is managed Postgres on Neon.
+
+1. **Neon**: create a project in region *AWS Europe Central 1 (Frankfurt)*. Copy the
+   **direct** connection string: turn *Connection pooling* off, so the host has no
+   `-pooler`. Neon's pooler runs PgBouncer in transaction mode, which would drop the
+   per-session `statement_timeout`, and `CREATE INDEX CONCURRENTLY` belongs on a direct
+   session anyway. The `postgresql://...?sslmode=require` form is accepted as is.
+2. **Render**: *New → Blueprint*, select this repository. [`render.yaml`](render.yaml) defines
+   a free Docker web service with `/readyz` as its health check. Paste the Neon string when
+   prompted for `PGEXT_DATABASE_URL`. On boot the container runs `alembic upgrade head`, seeds
+   an empty catalogue, and starts uvicorn on Render's `$PORT`.
+3. **API key**: Render's free tier has no shell, so create keys from your machine against Neon:
+
+   ```bash
+   docker compose run --rm -e PGEXT_DATABASE_URL='<neon direct url>' api pgext-catalog create-key "me"
+   ```
+
+Free-tier behaviour to know about: the Render service sleeps after ~15 idle minutes (the
+first request after that takes ~1 min), and Neon suspends its compute after 5 idle minutes
+(adds well under a second). `pool_pre_ping` transparently replaces connections Neon closed
+while suspended. The in-process rate limiter is correct here because there is one instance.
+
+## Seed data
+
+`src/pgext_catalog/seed_data.py` has 63 hand-curated real extensions: 39 third-party
+(PostGIS, pgvector, TimescaleDB, Citus, pg_cron, pg_partman, pgaudit, pg_stat_monitor, …) and
+24 contrib modules. Package rows follow how distro repos behave: for each PG major only the
+newest version that supports it ships a package, using PGDG naming (`postgresql-{pg}-x`,
+`x_{pg}`). Versions and package names are best-effort demo data, not an authoritative
+source, so check them before relying on them.
+
+## Project layout
+
+```text
+src/pgext_catalog/
+  main.py           app factory, middleware, routers
+  api/              HTTP layer (validation, status codes, headers), no SQL
+  repository.py     all SQL
+  models.py         ORM mapping (migrations own the schema)
+  schemas.py        public request/response contract (drives OpenAPI)
+  errors.py         RFC 9457 problem details
+  pagination.py     opaque keyset cursors
+  auth.py           API keys
+  ratelimit.py      token bucket
+  observability.py  request id, Prometheus metrics, JSON access log
+  cli.py            seed / create-key / revoke-key / list-keys
+migrations/         Alembic; 0001 schema, 0002 query-driven indexes (CONCURRENTLY)
+tests/              unit + integration (real Postgres, transaction-per-test rollback)
+scripts/            bench data + EXPLAIN harness
+```
+
+## CI
+
+GitHub Actions runs ruff lint and format checks; pytest against **PostgreSQL 16, 17 and 18**
+(service containers); a migration downgrade-to-base/upgrade round trip; and a Docker build
+smoke-tested with `docker compose up --wait` plus real requests.
