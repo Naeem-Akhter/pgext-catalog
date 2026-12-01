@@ -49,10 +49,20 @@ def conditional_json(
     headers = dict(response.headers)
     headers.pop("content-length", None)
     headers.update({"ETag": etag, "Cache-Control": f"public, max-age={max_age}"})
-    if_none_match = request.headers.get("if-none-match", "")
-    if etag in {t.strip() for t in if_none_match.split(",")} or if_none_match.strip() == "*":
+    if etag_matches(request.headers.get("if-none-match", ""), etag):
         return Response(status_code=304, headers=headers)
     return Response(body, media_type="application/json", headers=headers)
+
+
+def etag_matches(if_none_match: str, etag: str) -> bool:
+    """If-None-Match uses *weak* comparison (RFC 9110 13.1.2): W/"x" matches "x".
+
+    This matters in production: CDNs and proxies that compress responses (Render's edge
+    does) downgrade our strong ETag to W/"...", and clients send that form back."""
+    if if_none_match.strip() == "*":
+        return True
+    candidates = {t.strip().removeprefix("W/") for t in if_none_match.split(",")}
+    return etag.removeprefix("W/") in candidates
 
 
 def page_size(limit: int | None) -> int:

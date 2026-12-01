@@ -3,6 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
+from pgext_catalog.api.common import etag_matches
 from pgext_catalog.auth import generate_key, parse_key
 from pgext_catalog.config import Settings
 from pgext_catalog.pagination import InvalidCursor, decode_cursor, encode_cursor, query_fingerprint
@@ -148,3 +149,18 @@ class TestConfig:
     def test_provider_urls_normalised_to_psycopg3(self, given):
         url = Settings(database_url=given).database_url
         assert url == "postgresql+psycopg://u:p@ep-x.eu-central-1.aws.neon.tech/db?sslmode=require"
+
+
+@pytest.mark.parametrize(
+    "header,expected",
+    [
+        ('"abc"', True),
+        ('W/"abc"', True),  # weak comparison, as RFC 9110 requires for If-None-Match
+        ('"x", W/"abc"', True),
+        ("*", True),
+        ('"abd"', False),
+        ("", False),
+    ],
+)
+def test_etag_matching(header, expected):
+    assert etag_matches(header, '"abc"') is expected

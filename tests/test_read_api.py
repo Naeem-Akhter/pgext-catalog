@@ -146,6 +146,21 @@ class TestDetail:
         assert r2.status_code == 304 and r2.content == b""
         assert r2.headers["ratelimit-limit"]
 
+    def test_weak_etag_from_proxy_still_gets_304(self, client):
+        # Compressing proxies/CDNs (e.g. Render's edge) hand clients W/"..." instead.
+        etag = client.get("/v1/extensions/vector").headers["etag"]
+        r = client.get("/v1/extensions/vector", headers={"If-None-Match": f"W/{etag}"})
+        assert r.status_code == 304
+
+    def test_head_mirrors_get_without_body(self, client):
+        get = client.get("/v1/extensions/pg_cron")
+        head = client.head("/v1/extensions/pg_cron")
+        assert head.status_code == 200 and head.content == b""
+        assert head.headers["etag"] == get.headers["etag"]
+        assert head.headers["content-length"] == get.headers["content-length"]
+        assert client.head("/v1/extensions/nope").status_code == 404
+        assert client.head("/healthz").status_code == 200
+
     def test_etag_changes_after_write(self, client, auth):
         before = client.get("/v1/extensions/vector").headers["etag"]
         client.patch("/v1/extensions/vector", headers=auth, json={"summary": "changed"})

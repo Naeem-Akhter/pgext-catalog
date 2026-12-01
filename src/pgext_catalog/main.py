@@ -7,6 +7,7 @@ from fastapi.responses import RedirectResponse
 from . import __version__
 from .api import catalog, extensions
 from .errors import install_error_handlers
+from .head import HeadAsGetMiddleware
 from .observability import ObservabilityMiddleware, metrics_endpoint
 
 DESCRIPTION = """
@@ -63,6 +64,7 @@ def create_app() -> FastAPI:
             "RateLimit-Reset",
         ],
     )
+    app.add_middleware(HeadAsGetMiddleware)
     app.add_middleware(ObservabilityMiddleware)  # outermost: sees every request
     return app
 
