@@ -44,7 +44,8 @@ def engine() -> Iterator[Engine]:
     assert db_name and db_name.endswith("_test"), "refusing to run against a non-_test database"
 
     admin_url = os.environ.get("PGEXT_TEST_ADMIN_URL") or str(
-        make_url(url).set(database="postgres")
+        # str(URL) masks the password as "***"; render it explicitly.
+        make_url(url).set(database="postgres").render_as_string(hide_password=False)
     )
     admin = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     with admin.connect() as conn:
