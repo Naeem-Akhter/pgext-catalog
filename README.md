@@ -247,10 +247,28 @@ while suspended. The in-process rate limiter is correct here because there is on
 
 `src/pgext_catalog/seed_data.py` has 63 hand-curated real extensions: 39 third-party
 (PostGIS, pgvector, TimescaleDB, Citus, pg_cron, pg_partman, pgaudit, pg_stat_monitor, …) and
-24 contrib modules. Package rows follow how distro repos behave: for each PG major only the
-newest version that supports it ships a package, using PGDG naming (`postgresql-{pg}-x`,
-`x_{pg}`). Versions and package names are best-effort demo data, not an authoritative
-source, so check them before relying on them.
+24 contrib modules, across PostgreSQL 14–19. Package rows follow how distro repos behave: for
+each PG major only the newest version that supports it ships a package.
+
+All 723 package rows were checked on 2026-12-02 against the live indexes: PGDG apt
+(`noble-pgdg`), PGDG yum (`rhel-9-x86_64`, PG 14–19), and the Timescale, Citus and Percona
+repositories. Every package name exists for the PG major it is listed under. 701 rows match the
+listed version exactly; the other 22 are one format trailing the other (the widest gap is h3:
+deb 4.2.3, rpm 4.5.0). Some real-world details the data now reflects:
+
+- **Names that aren't the obvious pattern.** PostGIS rpms are per branch (`postgis37_18`).
+  pgaudit's rpms for its 1.x branches carry the branch (`pgaudit16_14`, `pgaudit17_15`).
+  Citus debs carry the Citus minor (`postgresql-18-citus-14.3`).
+- **Formats that cover different majors.** `rum` and `periods` have debs up to PG 18 but
+  rpms only to 17. `oracle_fdw` is deb-only (Oracle client licensing). `pg_auth_mon` is
+  rpm-only. `topn` debs come from Citus' repo, not PGDG.
+- **Per-major branches.** pgaudit, pg_hint_plan and Apache AGE release one line per PG
+  major, so the compatibility matrix gives a different version for each.
+- **Release lag.** TimescaleDB has no PG 19 build yet, and stopped at 2.19 for PG 14.
+
+When the deb and rpm builds differ, the newer version is used: one version per (extension,
+PG major) is what the API models. Releases older than the newest are upstream history; the
+repos no longer carry them, so their PG-major sets aren't repo-verified.
 
 ## Project layout
 

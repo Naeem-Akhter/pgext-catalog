@@ -53,12 +53,14 @@ class TestList:
     @pytest.mark.parametrize(
         "query,expected_in,expected_out",
         [
-            ("pg=18", "pg_cron", "age"),  # age only supports 16, 17
-            ("pg=14", "pgaudit", "age"),  # an older pgaudit version supports 14
+            ("pg=19", "pg_cron", "timescaledb"),  # no TimescaleDB build for PG 19 yet
+            ("pg=19", "pgaudit", "rum"),  # pgaudit has a 19 branch; rum stops at 18
             ("category=security", "pgaudit", "pg_cron"),
             ("source=contrib", "pg_trgm", "postgis"),
-            ("format=rpm", "pg_cron", "age"),  # age has no rpm in the seed
-            ("format=deb&pg=18", "pg_cron", "citus"),
+            ("format=rpm", "pg_cron", "oracle_fdw"),  # Oracle client licensing: deb only
+            ("format=deb&pg=18", "pg_cron", "pg_auth_mon"),  # rpm only
+            ("format=rpm&pg=18", "pg_cron", "rum"),  # rum's rpm stops at 17, its deb at 18
+            ("format=deb&pg=18", "rum", "pg_auth_mon"),
         ],
     )
     def test_filters(self, client, query, expected_in, expected_out):
@@ -126,8 +128,8 @@ class TestDetail:
         r = client.get("/v1/extensions/pg_partman")
         assert r.status_code == 200
         body = r.json()
-        assert [v["version"] for v in body["versions"]] == ["5.3.1", "5.2.4", "4.7.4"]
-        assert body["latest_version"] == "5.3.1"
+        assert [v["version"] for v in body["versions"]] == ["5.5.1", "5.3.1", "5.2.4", "4.7.4"]
+        assert body["latest_version"] == "5.5.1"
         latest = body["versions"][0]
         assert {
             "pg_major": 18,
@@ -180,30 +182,31 @@ class TestDetail:
 
     def test_versions_endpoint(self, client):
         r = client.get("/v1/extensions/pg_cron/versions")
-        assert [v["version"] for v in r.json()] == ["1.6.7", "1.6.4"]
+        assert [v["version"] for v in r.json()] == ["1.6.8", "1.6.7", "1.6.4"]
 
 
 class TestCompatibility:
     def test_per_extension_matrix(self, client):
         body = client.get("/v1/extensions/pgaudit/compatibility").json()
-        assert body["pg_majors"] == [14, 15, 16, 17, 18]
+        assert body["pg_majors"] == [14, 15, 16, 17, 18, 19]
         assert body["recommended"] == {
-            "14": "1.6.3",
-            "15": "1.7.1",
-            "16": "16.1",
-            "17": "17.1",
-            "18": "18.0",
+            "14": "1.6.4",
+            "15": "1.7.2",
+            "16": "16.2",
+            "17": "17.2",
+            "18": "18.1",
+            "19": "19.0",
         }
-        row = next(r for r in body["matrix"] if r["version"] == "17.1")
-        assert row["supported"] == {"14": False, "15": False, "16": False, "17": True, "18": False}
+        row = next(r for r in body["matrix"] if r["version"] == "17.2")
+        assert row["supported"] == {str(pg): pg == 17 for pg in range(14, 20)}
 
     def test_catalog_matrix(self, client):
-        body = client.get("/v1/compatibility?pg=16&pg=18&limit=100").json()
-        assert body["pg_majors"] == [16, 18]
+        body = client.get("/v1/compatibility?pg=18&pg=19&limit=100").json()
+        assert body["pg_majors"] == [18, 19]
         rows = {r["name"]: r["versions"] for r in body["items"]}
-        assert rows["age"] == {"16": "1.5.0", "18": None}
-        assert rows["pgaudit"] == {"16": "16.1", "18": "18.0"}
-        assert rows["pg_partman"] == {"16": "5.3.1", "18": "5.3.1"}
+        assert rows["timescaledb"] == {"18": "2.32.2", "19": None}
+        assert rows["pgaudit"] == {"18": "18.1", "19": "19.0"}
+        assert rows["pg_partman"] == {"18": "5.5.1", "19": "5.5.1"}
 
     def test_catalog_matrix_paginates(self, client):
         seen, pages = walk(client, "/v1/compatibility?limit=10")

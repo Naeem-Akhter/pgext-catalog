@@ -129,12 +129,36 @@ class TestSeedData:
             "x",
             "c",
             (("2.0", (17, 18)), ("1.0", (16, 17))),
-            packages=(("deb", "pgdg-apt", "postgresql-{pg}-x"),),
+            packages=(("deb", "pgdg-apt", "postgresql-{pg}-x", None),),
         )
         pk = packages_for(s)
         assert [p[0] for p in pk["2.0"]] == [17, 18]
         assert [p[0] for p in pk["1.0"]] == [16]
         assert pk["1.0"][0][3] == "postgresql-16-x"
+
+    def test_format_built_for_fewer_majors(self):
+        # rum-style: the deb exists for every supported major, the rpm stops a major earlier.
+        s = Seed(
+            "x",
+            "x",
+            "c",
+            (("1.0", (17, 18)),),
+            packages=(
+                ("deb", "pgdg-apt", "postgresql-{pg}-x", None),
+                ("rpm", "pgdg-yum", "x_{pg}", (17,)),
+            ),
+        )
+        assert [(p[0], p[1]) for p in packages_for(s)["1.0"]] == [
+            (17, "deb"),
+            (17, "rpm"),
+            (18, "deb"),
+        ]
+
+    def test_seed_packages_only_for_supported_majors(self):
+        for s in SEEDS:
+            supported = {pg for _, pgs in s.versions for pg in pgs}
+            for *_, built_for in s.packages:
+                assert built_for is None or set(built_for) <= supported, s.name
 
 
 class TestConfig:
