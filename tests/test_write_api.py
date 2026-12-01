@@ -1,5 +1,8 @@
 import pytest
 
+from pgext_catalog.cli import seed
+from pgext_catalog.seed_data import SEEDS
+
 pytestmark = pytest.mark.integration
 
 NEW = {
@@ -204,3 +207,15 @@ class TestVersions:
                     "WHERE extension_id = (SELECT id FROM extensions WHERE name = 'pg_cron')"
                 )
             )
+
+
+class TestSeedReplace:
+    def test_replace_reloads_catalogue_and_drops_extras(self, client, db, auth):
+        assert client.post("/v1/extensions", json=NEW, headers=auth).status_code == 201
+        assert seed(db, replace=True) == len(SEEDS)
+
+        assert client.get(f"/v1/extensions/{NEW['name']}").status_code == 404
+        expected = next(s.versions[0][0] for s in SEEDS if s.name == "pg_cron")
+        assert client.get("/v1/extensions/pg_cron").json()["latest_version"] == expected
+        # API keys are not part of the catalogue: the key made before the reseed still works.
+        assert client.post("/v1/extensions", json=NEW, headers=auth).status_code == 201

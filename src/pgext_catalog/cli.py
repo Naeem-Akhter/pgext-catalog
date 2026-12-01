@@ -3,7 +3,7 @@
 import argparse
 import sys
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from .auth import generate_key
@@ -12,9 +12,13 @@ from .models import ApiKey, Extension, ExtensionVersion, Package, VersionPgSuppo
 from .seed_data import SEEDS, packages_for
 
 
-def seed(session: Session, *, if_empty: bool) -> int:
+def seed(session: Session, *, if_empty: bool = False, replace: bool = False) -> int:
+    """Load SEEDS. `replace` swaps the whole catalogue in one transaction, so readers see
+    either the old catalogue or the new one, never a half-empty one. API keys are untouched."""
     if if_empty and session.scalar(select(func.count()).select_from(Extension)):
         return 0
+    if replace:
+        session.execute(delete(Extension))  # versions, PG support, packages: ON DELETE CASCADE
     for s in SEEDS:
         ext = Extension(
             name=s.name,
@@ -50,7 +54,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="pgext-catalog")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_seed = sub.add_parser("seed", help="load the curated extension catalogue")
-    p_seed.add_argument("--if-empty", action="store_true", help="no-op if data exists")
+    mode = p_seed.add_mutually_exclusive_group()
+    mode.add_argument("--if-empty", action="store_true", help="no-op if data exists")
+    mode.add_argument(
+        "--replace", action="store_true", help="delete the catalogue and reload it (keeps keys)"
+    )
     p_key = sub.add_parser("create-key", help="create an API key (printed once)")
     p_key.add_argument("name", help="who/what the key is for")
     p_rev = sub.add_parser("revoke-key", help="revoke an API key by prefix")
@@ -60,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
 
     with Session(get_engine()) as session:
         if args.cmd == "seed":
-            n = seed(session, if_empty=args.if_empty)
+            n = seed(session, if_empty=args.if_empty, replace=args.replace)
             print(f"seeded {n} extensions" if n else "catalogue not empty; skipped seeding")
         elif args.cmd == "create-key":
             full, prefix, digest = generate_key()
