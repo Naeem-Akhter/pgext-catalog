@@ -16,11 +16,20 @@ from sqlalchemy import (
     Text,
     func,
 )
-from sqlalchemy.dialects.postgresql import TSVECTOR
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.types import UserDefinedType
 
 PACKAGE_FORMATS = ("deb", "rpm")
 SOURCES = ("contrib", "third_party")
+EVENT_KINDS = (
+    "extension_created",
+    "extension_updated",
+    "extension_deleted",
+    "version_published",
+    "version_deleted",
+    "latest_changed",
+)
 
 SEARCH_EXPR = (
     "setweight(to_tsvector('simple'::regconfig, replace(name, '_', ' ')), 'A') || "
@@ -110,3 +119,33 @@ class ApiKey(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class XID8(UserDefinedType):
+    """PostgreSQL's 64-bit transaction id. psycopg has no loader for it, so convert by hand;
+    bound values are always wrapped in an explicit ::xid8 cast by the query layer."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **kw) -> str:
+        return "xid8"
+
+    def bind_processor(self, dialect):
+        return lambda value: None if value is None else str(value)
+
+    def result_processor(self, dialect, coltype):
+        return lambda value: None if value is None else int(value)
+
+
+class CatalogEvent(Base):
+    """Read-only from the application: rows are written by triggers (migration 0003)."""
+
+    __tablename__ = "catalog_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    xact_id: Mapped[int] = mapped_column(XID8)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    kind: Mapped[str] = mapped_column(Text)
+    extension_name: Mapped[str] = mapped_column(Text)
+    version: Mapped[str | None] = mapped_column(Text)
+    data: Mapped[dict] = mapped_column(JSONB)

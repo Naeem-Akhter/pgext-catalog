@@ -19,6 +19,7 @@ GET  /v1/extensions/{name}/versions               newest first
 GET  /v1/extensions/{name}/compatibility          version x PG-major matrix + recommendation
 GET  /v1/compatibility?pg=17&pg=18                catalogue-wide matrix
 GET  /v1/categories                               facet counts
+GET  /v1/changes?extension=pg_cron&cursor=...     change feed, incl. deletions; resumable
 POST/PATCH/DELETE /v1/extensions[/{name}]         API key required
 POST/DELETE /v1/extensions/{name}/versions[/{v}]  API key required
 GET  /healthz  /readyz  /metrics  /docs
@@ -99,6 +100,10 @@ The database enforces the invariants, not the application code:
   trigger or app code has to remember to update it.
 * `CHECK` constraints mirror the Pydantic validation, so the API returns precise 422s and the
   database stays clean even for writes that bypass the API.
+* **The change log can't miss a write**: `catalog_events` is filled by `AFTER` triggers on
+  `extensions` and `extension_versions`, so the API, the seed command and a manual `psql`
+  session all leave the same history. It has no foreign key to `extensions` on purpose:
+  events must outlive the rows they describe.
 * **Version ordering**: extension version strings aren't comparable (pgaudit goes
   `1.7.1 → 16.1`; `bundled` for contrib), so "newest" means *publication order*, like a store
   revision number, plus an explicit `is_latest` flag.
@@ -129,6 +134,39 @@ query's filters, so reusing one on a different query returns 400 instead of a co
 Fetching `limit + 1` rows tells us whether a next page exists without a `COUNT(*)`. The next
 link is also in a `Link: <...>; rel="next"` header. A test inserts a row mid-pagination and
 asserts no duplicates.
+
+**Change feed: a cursor that never skips.** `GET /v1/changes` is the append-only history of
+the catalogue: `extension_created/updated/deleted`, `version_published/deleted` and
+`latest_changed`. It is the endpoint a mirror, a cache or a "what's new" page polls. A client
+pages through it, keeps the last `next_cursor`, and polls with that cursor later to get only
+newer events. Unlike the list endpoints, the last page still returns a cursor, because here
+it is a resume position, not a "there is more" marker (`has_more` says that).
+
+The obvious implementation, `WHERE id > $last`, loses events. Identity values are handed
+out at insert time, not at commit time. If transaction A takes id 10 and commits after B
+took id 11, a client that read 11 in between resumes after 11 and never sees 10. Each event
+therefore stores its transaction id (`xid8`, `pg_current_xact_id()`), the feed is ordered by
+`(xact_id, id)`, and it only shows transactions older than every one still running:
+
+```sql
+WHERE xact_id < pg_snapshot_xmin(pg_current_snapshot())
+  AND (xact_id, id) > ($cursor_xact, $cursor_id)   -- one range scan on (xact_id, id)
+ORDER BY xact_id, id
+```
+
+Anything not yet committed has `xact_id` at or above that horizon, and so does every
+transaction that starts later, so nothing can ever appear behind a cursor. The price is
+latency: an event waits until older open transactions finish. Writes here take
+milliseconds, and the app's connections set `idle_in_transaction_session_timeout` so an
+abandoned one can't hold the feed back for long. A test
+reproduces the race with two real connections and checks that B is withheld until A commits.
+
+Other choices: events are *thin* (the extension name, the version, and a small `data`
+object such as the changed field names), so clients fetch the current state instead of
+trusting a stale copy in the event. Triggers skip `updated_at`-only bumps and PATCHes that
+change nothing. Deleting an extension logs one `extension_deleted`, not one deletion per
+cascaded version. Migration 0003 backfills an existing catalogue with `extension_created`
+and `version_published` events marked `"backfilled": true`.
 
 **Search.** `websearch_to_tsquery` accepts what users type (`"exact phrase"`, `or`,
 `-exclude`) and never raises on hostile input; a test throws `'`, `&|!:*` and `\` at it.
@@ -285,7 +323,8 @@ src/pgext_catalog/
   ratelimit.py      token bucket
   observability.py  request id, Prometheus metrics, JSON access log
   cli.py            seed / create-key / revoke-key / list-keys
-migrations/         Alembic; 0001 schema, 0002 query-driven indexes (CONCURRENTLY)
+migrations/         Alembic; 0001 schema, 0002 query-driven indexes (CONCURRENTLY),
+                    0003 change log (catalog_events + triggers, with backfill)
 tests/              unit + integration (real Postgres, transaction-per-test rollback)
 scripts/            bench data + EXPLAIN harness
 ```

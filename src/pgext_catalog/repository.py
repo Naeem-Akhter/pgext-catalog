@@ -2,15 +2,16 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import REAL, and_, cast, exists, func, literal, or_, select, update
+from sqlalchemy import REAL, and_, cast, delete, exists, func, literal, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer, selectinload
 
 from .errors import ApiError, Conflict, NotFound
-from .models import Extension, ExtensionVersion, Package, VersionPgSupport
+from .models import XID8, CatalogEvent, Extension, ExtensionVersion, Package, VersionPgSupport
 
 
 @dataclass
@@ -203,6 +204,55 @@ def known_pg_majors(session: Session) -> list[int]:
     return list(session.scalars(stmt))
 
 
+@dataclass
+class ChangeFilters:
+    extension: str | None = None
+    kind: str | None = None
+    since: datetime | None = None
+
+
+def list_changes(
+    session: Session, f: ChangeFilters, limit: int, after: list[Any] | None
+) -> tuple[list[CatalogEvent], bool]:
+    """One page of the change feed in (xact_id, id) order, plus whether more rows follow.
+
+    Why not just `WHERE id > $last`? Identity values are handed out when a row is inserted,
+    not when its transaction commits. If transaction A takes id 10 and commits after B took
+    id 11, a client that read 11 while A was still open resumes after 11 and never sees 10.
+
+    Instead, only transactions older than every still-running one are shown:
+    xact_id < pg_snapshot_xmin(pg_current_snapshot()). Any transaction that has not
+    committed yet has xact_id >= that horizon, and so does every transaction that starts
+    later, so nothing can ever appear *behind* a cursor. The cost is latency: an event
+    waits until older open transactions finish (writes here last milliseconds).
+
+    A transaction also sees its own events (pg_current_xact_id_if_assigned), as with any
+    other write. API reads never write, so for them that clause is always NULL."""
+    horizon = func.pg_snapshot_xmin(func.pg_current_snapshot())
+    stmt = select(CatalogEvent).where(
+        or_(
+            CatalogEvent.xact_id < horizon,
+            CatalogEvent.xact_id == func.pg_current_xact_id_if_assigned(),
+        )
+    )
+    if f.extension:
+        stmt = stmt.where(CatalogEvent.extension_name == f.extension)
+    if f.kind:
+        stmt = stmt.where(CatalogEvent.kind == f.kind)
+    if f.since:
+        stmt = stmt.where(CatalogEvent.occurred_at >= f.since)
+    if after:
+        xact_id, event_id = after
+        # Row-value comparison: one index range condition on (xact_id, id).
+        stmt = stmt.where(
+            tuple_(CatalogEvent.xact_id, CatalogEvent.id)
+            > tuple_(cast(literal(str(xact_id)), XID8), literal(int(event_id)))
+        )
+    stmt = stmt.order_by(CatalogEvent.xact_id, CatalogEvent.id).limit(limit + 1)
+    rows = list(session.scalars(stmt))
+    return rows[:limit], len(rows) > limit
+
+
 # ---------- writes ----------
 
 
@@ -224,8 +274,11 @@ def update_extension(session: Session, name: str, changes: dict[str, Any]) -> Ex
 
 def delete_extension(session: Session, name: str) -> None:
     ext = get_extension(session, name, for_update=True)
-    session.delete(ext)
-    _flush(session)
+    # One DELETE; versions, PG support and packages go with it via ON DELETE CASCADE.
+    # session.delete(ext) would first delete every loaded child row by row, and the change
+    # log would record that as a string of separate version deletions.
+    session.execute(delete(Extension).where(Extension.id == ext.id))
+    session.expunge_all()
 
 
 def add_version(session: Session, name: str, data: dict[str, Any]) -> ExtensionVersion:

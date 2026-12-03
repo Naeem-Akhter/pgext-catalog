@@ -24,6 +24,9 @@ def get_engine() -> Engine:
         # A runaway query must never hold a pool slot forever on a public API.
         with dbapi_conn.cursor() as cur:
             cur.execute(f"SET statement_timeout = {int(timeout)}")
+            # An abandoned open transaction would also hold back the change feed's
+            # visibility horizon (repository.list_changes), so don't let one linger.
+            cur.execute("SET idle_in_transaction_session_timeout = '30s'")
         dbapi_conn.commit()
 
     return engine

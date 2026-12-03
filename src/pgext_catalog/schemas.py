@@ -20,6 +20,14 @@ VersionStr = Annotated[
 PgMajor = Annotated[int, Field(ge=10, le=99, examples=[17])]
 PackageFormat = Literal["deb", "rpm"]
 Source = Literal["contrib", "third_party"]
+EventKind = Literal[
+    "extension_created",
+    "extension_updated",
+    "extension_deleted",
+    "version_published",
+    "version_deleted",
+    "latest_changed",
+]
 
 
 class Model(BaseModel):
@@ -103,6 +111,29 @@ class CatalogMatrix(Model):
     pg_majors: list[int]
     items: list[MatrixRow]
     next_cursor: str | None
+    limit: int
+
+
+class ChangeEvent(Model):
+    id: int
+    kind: EventKind
+    extension: str
+    version: str | None
+    occurred_at: datetime = Field(description="Start time of the writing transaction.")
+    data: dict = Field(
+        description="Kind-specific details, e.g. `fields` for extension_updated, "
+        "`is_latest` for version_published. Fetch the extension for its full state."
+    )
+
+
+class ChangesPage(Model):
+    items: list[ChangeEvent]
+    next_cursor: str | None = Field(
+        description="Resume token. Unlike list pages it is also set on the last page: store "
+        "it and poll with it later to receive only newer events. Null only when the feed "
+        "returned nothing and no cursor was given."
+    )
+    has_more: bool = Field(description="True if more events are available right now.")
     limit: int
 
 
