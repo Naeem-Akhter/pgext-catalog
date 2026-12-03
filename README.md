@@ -181,13 +181,43 @@ Lookup is by the indexed prefix, and comparison is constant-time. Keys can be re
 `last_used_at` is updated at most once a minute to avoid a write per request. A key sent on
 a *read* is also verified; otherwise a made-up key would get the higher rate limit.
 
-**Rate limiting.** A token bucket per client (verified API key, else client IP): 120/min
-anonymous, 600/min with a key. Unlike fixed windows it allows short bursts without a
-"double burst" at window edges. Responses carry `RateLimit-Limit/Remaining/Reset`, and a 429
-adds `Retry-After`. The client IP comes from uvicorn's proxy-header handling, restricted
-to `FORWARDED_ALLOW_IPS`, so `X-Forwarded-For` can't be spoofed to dodge limits.
-*Known limitation:* buckets are in-process, so N replicas means N× the limit. The fix is
-the same algorithm as an atomic Redis Lua script, or limiting at the edge.
+**Rate limiting, shared by every replica.** A token bucket per client (verified API key,
+else client IP): 120/min anonymous, 600/min with a key. Unlike fixed windows it allows short
+bursts without a "double burst" at window edges. Responses carry
+`RateLimit-Limit/Remaining/Reset`, and a 429 adds `Retry-After`. The client IP comes from
+uvicorn's proxy-header handling, restricted to `FORWARDED_ALLOW_IPS`, so `X-Forwarded-For`
+can't be spoofed to dodge limits.
+
+Buckets kept in process memory give each of N replicas its own copy, so a client gets N
+times the limit. The state therefore lives in PostgreSQL, which every replica already
+shares, as GCRA (generic cell rate algorithm): the same decisions as a token bucket, stored
+as one timestamp per client. Check-and-spend is a single atomic statement, so there is no
+read-then-write race between replicas, and the database clock is the only clock:
+
+```sql
+INSERT INTO rate_limit_buckets AS b (key, tat) VALUES ($1, statement_timestamp() + $t)
+ON CONFLICT (key) DO UPDATE
+    SET tat = greatest(b.tat, statement_timestamp()) + $t
+    WHERE greatest(b.tat, statement_timestamp()) + $t <= statement_timestamp() + '60s'
+RETURNING tat - statement_timestamp()   -- no row returned = denied
+```
+
+Details that matter in production:
+
+* The statement runs on the request's own session and **commits immediately**. Otherwise
+  the row lock would be held for the whole request, and concurrent requests from one
+  client would queue behind each other.
+* The table is **UNLOGGED**, so a write per request costs no WAL. Losing it in a crash only
+  hands everyone a full bucket. `fillfactor = 70` keeps the per-request update HOT (no
+  index write), and full buckets, whose rows carry no information, are swept occasionally.
+* The cost is one statement and one commit per request, on a connection the request needs
+  anyway. A test runs 20 concurrent sessions against a 5-request bucket and checks that
+  exactly 5 get through.
+
+Why not Redis? It is the usual answer, but here it would be a second stateful service to
+run, secure and monitor, for a load PostgreSQL handles easily. At much higher request
+rates the next step is limiting at the edge, not Redis. `PGEXT_RATE_LIMIT_BACKEND=memory`
+keeps the per-process limiter for single-process use.
 
 **HTTP caching.** Detail endpoints send a strong `ETag` (hash of the response bytes, so it is
 correct by construction) and answer `If-None-Match` with `304`. The comparison is *weak*,
@@ -279,7 +309,8 @@ The app is a single stateless container. The database is managed Postgres on Neo
 Free-tier behaviour to know about: the Render service sleeps after ~15 idle minutes (the
 first request after that takes ~1 min), and Neon suspends its compute after 5 idle minutes
 (adds well under a second). `pool_pre_ping` transparently replaces connections Neon closed
-while suspended. The in-process rate limiter is correct here because there is one instance.
+while suspended. A suspended compute also empties the UNLOGGED rate-limit table, which
+is harmless: after 5 idle minutes every bucket would be full anyway.
 
 ## Seed data
 
@@ -320,11 +351,12 @@ src/pgext_catalog/
   errors.py         RFC 9457 problem details
   pagination.py     opaque keyset cursors
   auth.py           API keys
-  ratelimit.py      token bucket
+  ratelimit.py      token bucket (GCRA in Postgres, or in memory)
   observability.py  request id, Prometheus metrics, JSON access log
   cli.py            seed / create-key / revoke-key / list-keys
 migrations/         Alembic; 0001 schema, 0002 query-driven indexes (CONCURRENTLY),
                     0003 change log (catalog_events + triggers, with backfill)
+                    0004 shared rate-limit buckets (UNLOGGED)
 tests/              unit + integration (real Postgres, transaction-per-test rollback)
 scripts/            bench data + EXPLAIN harness
 ```

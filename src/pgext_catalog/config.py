@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -17,6 +18,8 @@ class Settings(BaseSettings):
     rate_limit_anonymous: int = 120
     rate_limit_authenticated: int = 600
     rate_limit_enabled: bool = True
+    # "postgres": one limit shared by all replicas. "memory": per process.
+    rate_limit_backend: Literal["postgres", "memory"] = "postgres"
 
     default_page_size: int = 20
     max_page_size: int = 100

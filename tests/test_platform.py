@@ -1,6 +1,13 @@
 """Cross-cutting behaviour: rate limiting, metrics, request ids, health, OpenAPI."""
 
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from pgext_catalog.ratelimit import pg_limiter
 
 pytestmark = pytest.mark.integration
 
@@ -32,6 +39,46 @@ class TestRateLimit:
         for _ in range(3):
             assert client.get("/healthz").status_code == 200
             assert client.get("/metrics").status_code == 200
+
+    def test_memory_backend_still_works(self, client, settings):
+        settings(rate_limit_backend="memory", rate_limit_anonymous=2)
+        codes = [client.get("/v1/categories").status_code for _ in range(3)]
+        assert codes == [200, 200, 429]
+
+
+class TestSharedRateLimit:
+    """The Postgres backend, exercised with separate committed sessions the way separate
+    replicas would use it."""
+
+    @pytest.fixture
+    def key(self, engine):
+        k = f"test:{uuid.uuid4()}"
+        yield k
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM rate_limit_buckets WHERE key = :k"), {"k": k})
+
+    def test_one_limit_across_replicas(self, engine, key):
+        with Session(engine) as a, Session(engine) as b:
+            results = [pg_limiter.hit(s, key, 3) for s in (a, b, a, b)]
+        assert [r[0] for r in results] == [True, True, True, False]
+        assert [r[1] for r in results] == [2, 1, 0, 0]
+
+    def test_concurrent_requests_never_overspend(self, engine, key):
+        def one(_):
+            with Session(engine) as s:
+                return pg_limiter.hit(s, key, 5)[0]
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            allowed = list(pool.map(one, range(20)))
+        assert allowed.count(True) == 5
+
+    def test_retry_after_is_time_to_next_token(self, db):
+        key = f"test:{uuid.uuid4()}"  # inside the test transaction: rolled back
+        for _ in range(60):
+            assert pg_limiter.hit(db, key, 60)[0]
+        allowed, remaining, retry = pg_limiter.hit(db, key, 60)  # 60/min: 1 token/s
+        assert not allowed and remaining == 0
+        assert 0.5 < retry <= 1.0
 
 
 class TestObservability:
