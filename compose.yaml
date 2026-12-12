@@ -47,6 +47,7 @@ services:
     volumes:
       - ./tests:/app/tests:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
+      - ./openapi.json:/app/openapi.json:ro
     user: "10001"
     command: ["pytest"]
     depends_on:

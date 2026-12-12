@@ -1,23 +1,39 @@
-from datetime import datetime
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from pydantic import RootModel
+from pydantic import AwareDatetime, BeforeValidator, RootModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from .. import repository as repo
 from ..db import get_session
-from ..errors import ApiError
 from ..pagination import decode_cursor, encode_cursor, query_fingerprint
 from ..ratelimit import rate_limit
 from ..schemas import CatalogMatrix, CategoryCount, ChangeEvent, ChangesPage, EventKind, MatrixRow
 from .common import conditional_json, link_next, page_size
+from .responses import BAD_CURSOR, COMMON, NOT_MODIFIED
 
-router = APIRouter(prefix="/v1", tags=["catalog"], dependencies=[Depends(rate_limit)])
+
+def iso_8601_only(value: object) -> object:
+    """Pydantic also reads numbers as Unix timestamps (since=0.5 would mean 1970); the
+    contract says ISO 8601 date-time, so accept only that."""
+    if isinstance(value, str) and not re.match(r"^\d{4}-\d{2}-\d{2}[Tt ]", value):
+        raise ValueError("expected an ISO 8601 date-time, e.g. 2026-12-01T00:00:00Z")
+    return value
 
 
-@router.get("/categories", response_model=list[CategoryCount], summary="Categories with counts")
+router = APIRouter(
+    prefix="/v1", tags=["catalog"], dependencies=[Depends(rate_limit)], responses=COMMON
+)
+
+
+@router.get(
+    "/categories",
+    response_model=list[CategoryCount],
+    responses=NOT_MODIFIED,
+    summary="Categories with counts",
+)
 def categories(
     request: Request, response: Response, session: Session = Depends(get_session)
 ) -> Response:
@@ -30,6 +46,7 @@ def categories(
 @router.get(
     "/compatibility",
     response_model=CatalogMatrix,
+    responses=BAD_CURSOR,
     summary="Catalogue-wide compatibility matrix",
     description="One row per extension; for each PostgreSQL major, the newest version "
     "that supports it (null = not supported). Paginated by extension name.",
@@ -42,7 +59,7 @@ def catalog_compatibility(
         list[int] | None,
         Query(description="PG majors to include as columns (repeatable). Default: all known."),
     ] = None,
-    category: Annotated[str | None, Query(max_length=40)] = None,
+    category: Annotated[str | None, Query(pattern=r"^[a-z][a-z0-9-]{0,39}$")] = None,
     limit: Annotated[int | None, Query(ge=1, le=100)] = None,
     cursor: Annotated[str | None, Query(max_length=500)] = None,
 ) -> CatalogMatrix:
@@ -65,6 +82,7 @@ def catalog_compatibility(
 @router.get(
     "/changes",
     response_model=ChangesPage,
+    responses=BAD_CURSOR,
     summary="Change feed: every catalogue change, oldest first",
     description="An append-only log of catalogue changes, including deletions. Page through "
     "it with `next_cursor`, then keep the last cursor and poll with it to receive only newer "
@@ -80,14 +98,13 @@ def changes(
     ] = None,
     kind: EventKind | None = None,
     since: Annotated[
-        datetime | None,
+        AwareDatetime | None,
+        BeforeValidator(iso_8601_only),
         Query(description="Only events at or after this time (ISO 8601, with a timezone)."),
     ] = None,
     limit: Annotated[int | None, Query(ge=1, le=100)] = None,
     cursor: Annotated[str | None, Query(max_length=500)] = None,
 ) -> ChangesPage:
-    if since is not None and since.tzinfo is None:
-        raise ApiError(422, "since must include a timezone, e.g. 2026-12-01T00:00:00Z")
     filters = repo.ChangeFilters(extension=extension, kind=kind, since=since)
     size = page_size(limit)
     fingerprint = query_fingerprint(**vars(filters))
@@ -127,7 +144,16 @@ def healthz() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@health.get("/readyz", summary="Readiness: the database is reachable")
+@health.get(
+    "/readyz",
+    summary="Readiness: the database is reachable",
+    responses={
+        503: {
+            "description": "The database is unreachable.",
+            "content": {"application/json": {"example": {"status": "unavailable"}}},
+        }
+    },
+)
 def readyz(response: Response, session: Session = Depends(get_session)) -> dict[str, str]:
     try:
         session.execute(text("SELECT 1"))

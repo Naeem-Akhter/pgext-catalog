@@ -168,6 +168,35 @@ change nothing. Deleting an extension logs one `extension_deleted`, not one dele
 cascaded version. Migration 0003 backfills an existing catalogue with `extension_created`
 and `version_published` events marked `"backfilled": true`.
 
+**The OpenAPI document is a tested contract.** Clients generate code from
+[`openapi.json`](openapi.json), so it has to describe what the API actually sends. FastAPI's
+generated document didn't: it listed 422 bodies in a shape the API never returns, typed
+every error as `application/json` instead of `application/problem+json`, marked auth as
+required on public reads, and left out the `RateLimit-*`, `ETag` and `Link` headers.
+`openapi.py` fixes these in one place, and three checks keep the document honest:
+
+1. **Drift:** the committed `openapi.json` must equal what the code generates, so every
+   contract change shows up in review as a diff of that file.
+2. **Conformance:** [Schemathesis](https://schemathesis.readthedocs.io) generates valid and
+   invalid requests from the document for every operation and checks each response:
+   status code and content type documented, body matches the schema, `Allow` correct on
+   405, and no 5xx.
+3. **Compatibility:** CI runs [oasdiff](https://github.com/oasdiff/oasdiff) against the
+   previous commit's `openapi.json` and fails on changes that would break existing clients
+   (a removed path or field, a narrowed type, a new required parameter). Additive changes
+   pass. An intentional break has to be listed in `openapi-breaking-ok.txt`, so the decision
+   is reviewed.
+
+The first fuzzing run found real bugs, each now covered by a plain regression test:
+
+* a NUL byte in `?category=` or `?q=` was a **500** (PostgreSQL text cannot hold `\x00`); it
+  is now a 422, with the rule stated as a `pattern` in the contract;
+* `405` responses listed only one route's methods in `Allow` (`GET` on a path that also
+  takes `POST`);
+* `?since=0.5` was accepted as a Unix timestamp, although the contract says ISO 8601;
+* PATCH was documented as accepting `"summary": null`, which the API rejects;
+* the 400 for a malformed JSON body was undocumented.
+
 **Search.** `websearch_to_tsquery` accepts what users type (`"exact phrase"`, `or`,
 `-exclude`) and never raises on hostile input; a test throws `'`, `&|!:*` and `\` at it.
 Names are indexed with the `simple` config (no stemming, so `pgvector` stays `pgvector`, and
@@ -344,6 +373,7 @@ repos no longer carry them, so their PG-major sets aren't repo-verified.
 ```text
 src/pgext_catalog/
   main.py           app factory, middleware, routers
+  openapi.py        the published contract (problem+json, headers, auth)
   api/              HTTP layer (validation, status codes, headers), no SQL
   repository.py     all SQL
   models.py         ORM mapping (migrations own the schema)
@@ -364,5 +394,6 @@ scripts/            bench data + EXPLAIN harness
 ## CI
 
 GitHub Actions runs ruff lint and format checks; pytest against **PostgreSQL 16, 17 and 18**
-(service containers); a migration downgrade-to-base/upgrade round trip; and a Docker build
+(service containers), including the contract tests; a migration downgrade-to-base/upgrade
+round trip; an oasdiff breaking-change check of `openapi.json`; and a Docker build
 smoke-tested with `docker compose up --wait` plus real requests.

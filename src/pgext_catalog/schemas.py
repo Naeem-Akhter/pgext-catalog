@@ -9,6 +9,11 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
+# PostgreSQL text cannot hold NUL bytes. Reject them at the edge (422) instead of letting
+# the driver fail mid-request (500). Free-text fields carry this pattern; the others already
+# have stricter ones.
+NO_NUL = r"^[^\x00]*$"
+
 ExtensionName = Annotated[
     str,
     Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$", examples=["pg_stat_statements"]),
@@ -142,36 +147,64 @@ class CategoryCount(Model):
     count: int
 
 
+# ---------- errors (RFC 9457) ----------
+
+
+class Problem(BaseModel):
+    """Every error body. Extension members may be added, so unknown keys are allowed."""
+
+    model_config = ConfigDict(extra="allow")
+
+    type: str = Field(examples=["/problems/not-found"])
+    title: str = Field(examples=["Not Found"])
+    status: int = Field(examples=[404])
+    detail: str | None = Field(examples=["extension 'nope' does not exist"])
+    instance: str = Field(examples=["/v1/extensions/nope"])
+    request_id: str | None = Field(
+        None, description="Also in the X-Request-ID header; quote it when reporting a problem."
+    )
+
+
+class FieldError(Model):
+    location: str = Field(examples=["query.limit"])
+    message: str
+    code: str = Field(examples=["greater_than_equal"])
+
+
+class ValidationProblem(Problem):
+    errors: list[FieldError] = Field(
+        [], description="One entry per invalid field (absent for database constraint errors)."
+    )
+
+
 # ---------- requests ----------
 
 
 class ExtensionCreate(Model):
     name: ExtensionName
-    summary: Annotated[str, Field(min_length=1, max_length=280)]
-    description: Annotated[str | None, Field(max_length=10000)] = None
+    summary: Annotated[str, Field(min_length=1, max_length=280, pattern=NO_NUL)]
+    description: Annotated[str | None, Field(max_length=10000, pattern=NO_NUL)] = None
     category: Category
-    license: Annotated[str | None, Field(max_length=100)] = None
+    license: Annotated[str | None, Field(max_length=100, pattern=NO_NUL)] = None
     homepage: HttpUrl | None = None
     repository: HttpUrl | None = None
     source: Source = "third_party"
 
 
 class ExtensionUpdate(Model):
-    """PATCH semantics: only fields present in the body change; null clears optional ones."""
+    """PATCH semantics: only fields present in the body change; null clears optional ones.
 
-    summary: Annotated[str | None, Field(min_length=1, max_length=280)] = None
-    description: Annotated[str | None, Field(max_length=10000)] = None
-    category: Category | None = None
-    license: Annotated[str | None, Field(max_length=100)] = None
+    summary and category may be omitted but not set to null, and the schema says so: their
+    type is not nullable even though the Python default is None (meaning "not sent")."""
+
+    summary: Annotated[  # type: ignore[assignment]
+        str, Field(min_length=1, max_length=280, pattern=NO_NUL)
+    ] = None
+    description: Annotated[str | None, Field(max_length=10000, pattern=NO_NUL)] = None
+    category: Category = None  # type: ignore[assignment]
+    license: Annotated[str | None, Field(max_length=100, pattern=NO_NUL)] = None
     homepage: HttpUrl | None = None
     repository: HttpUrl | None = None
-
-    @model_validator(mode="after")
-    def _required_not_null(self) -> "ExtensionUpdate":
-        for field in ("summary", "category"):
-            if field in self.model_fields_set and getattr(self, field) is None:
-                raise ValueError(f"{field} cannot be null")
-        return self
 
 
 class PackageIn(Model):

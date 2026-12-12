@@ -109,8 +109,9 @@ class TestSchemas:
         assert VersionCreate(version="1.0", pg_majors=[18, 16, 18]).pg_majors == [16, 18]
 
     def test_patch_cannot_null_required_field(self):
-        with pytest.raises(ValidationError, match="summary cannot be null"):
+        with pytest.raises(ValidationError, match="valid string"):
             ExtensionUpdate(summary=None)
+        assert "null" not in str(ExtensionUpdate.model_json_schema()["properties"]["summary"])
         assert ExtensionUpdate(license=None).model_fields_set == {"license"}
 
     def test_unknown_fields_rejected(self):

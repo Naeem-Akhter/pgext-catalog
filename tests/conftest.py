@@ -14,7 +14,9 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from hypothesis import settings as hypothesis_settings
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, Engine, make_url
 from sqlalchemy.orm import Session
@@ -28,6 +30,11 @@ from pgext_catalog.models import ApiKey
 from pgext_catalog.ratelimit import limiter
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Property-based tests (test_contract.py) run in a read-only container: keep Hypothesis's
+# example database in memory instead of trying to write .hypothesis/.
+hypothesis_settings.register_profile("default", database=None)
+hypothesis_settings.load_profile("default")
 
 
 def _require_db() -> str:
@@ -82,7 +89,8 @@ def db(connection: Connection) -> Iterator[Session]:
 
 
 @pytest.fixture
-def client(db: Session) -> Iterator[TestClient]:
+def app(db: Session) -> FastAPI:
+    """The app wired to the test transaction."""
     app = create_app()
 
     def _session() -> Iterator[Session]:
@@ -94,6 +102,11 @@ def client(db: Session) -> Iterator[TestClient]:
             raise
 
     app.dependency_overrides[get_session] = _session
+    return app
+
+
+@pytest.fixture
+def client(app: FastAPI) -> Iterator[TestClient]:
     limiter.reset()
     with TestClient(app) as c:
         yield c

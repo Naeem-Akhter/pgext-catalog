@@ -9,6 +9,7 @@ from .api import catalog, extensions
 from .errors import install_error_handlers
 from .head import HeadAsGetMiddleware
 from .observability import ObservabilityMiddleware, metrics_endpoint
+from .openapi import install as install_openapi
 
 DESCRIPTION = """
 A public catalogue of **PostgreSQL extensions**: versions, supported PostgreSQL majors,
@@ -37,6 +38,7 @@ def create_app() -> FastAPI:
         ],
     )
     install_error_handlers(app)
+    install_openapi(app)
     app.include_router(extensions.router)
     app.include_router(catalog.router)
     app.include_router(catalog.health)

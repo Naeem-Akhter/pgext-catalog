@@ -10,6 +10,7 @@ from ..db import get_session
 from ..pagination import decode_cursor, encode_cursor, query_fingerprint
 from ..ratelimit import rate_limit
 from ..schemas import (
+    NO_NUL,
     ExtensionCompatibility,
     ExtensionCreate,
     ExtensionDetail,
@@ -20,22 +21,24 @@ from ..schemas import (
     VersionOut,
 )
 from .common import conditional_json, detail_out, link_next, page_size
+from .responses import BAD_BODY, BAD_CURSOR, COMMON, NOT_FOUND, NOT_MODIFIED, WRITE
 
-router = APIRouter(prefix="/v1/extensions", tags=["extensions"], dependencies=[Depends(rate_limit)])
+router = APIRouter(
+    prefix="/v1/extensions",
+    tags=["extensions"],
+    dependencies=[Depends(rate_limit)],
+    responses=COMMON,
+)
 
 NamePath = Annotated[str, Path(pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$", examples=["pg_cron"])]
-ERRORS = {
-    404: {"description": "Not found (problem+json)"},
-    429: {"description": "Rate limited (problem+json)"},
-}
-WRITE_ERRORS = {
-    401: {"description": "Missing or invalid API key"},
-    409: {"description": "Conflict with existing data"},
-    **ERRORS,
-}
 
 
-@router.get("", response_model=Page[ExtensionSummary], summary="List and search extensions")
+@router.get(
+    "",
+    response_model=Page[ExtensionSummary],
+    responses=BAD_CURSOR,
+    summary="List and search extensions",
+)
 def list_extensions(
     request: Request,
     response: Response,
@@ -45,11 +48,14 @@ def list_extensions(
         Query(
             min_length=1,
             max_length=200,
+            pattern=NO_NUL,
             description="Full-text search. Supports web-search syntax: "
             '`"exact phrase"`, `or`, `-exclude`. Results are ordered by relevance.',
         ),
     ] = None,
-    category: Annotated[str | None, Query(max_length=40, examples=["observability"])] = None,
+    category: Annotated[
+        str | None, Query(pattern=r"^[a-z][a-z0-9-]{0,39}$", examples=["observability"])
+    ] = None,
     source: Annotated[str | None, Query(pattern="^(contrib|third_party)$")] = None,
     pg: Annotated[
         int | None,
@@ -101,7 +107,7 @@ def list_extensions(
 @router.get(
     "/{name}",
     response_model=ExtensionDetail,
-    responses={**ERRORS, 304: {"description": "Not modified (If-None-Match matched)"}},
+    responses={**NOT_FOUND, **NOT_MODIFIED},
     summary="Get one extension with all versions and packages",
 )
 def get_extension(
@@ -113,7 +119,7 @@ def get_extension(
 @router.get(
     "/{name}/versions",
     response_model=list[VersionOut],
-    responses=ERRORS,
+    responses={**NOT_FOUND, **NOT_MODIFIED},
     summary="List versions, newest first",
 )
 def list_versions(
@@ -126,7 +132,7 @@ def list_versions(
 @router.get(
     "/{name}/compatibility",
     response_model=ExtensionCompatibility,
-    responses=ERRORS,
+    responses={**NOT_FOUND, **NOT_MODIFIED},
     summary="Version x PostgreSQL-major compatibility matrix",
 )
 def compatibility(
@@ -163,7 +169,7 @@ def compatibility(
     "",
     status_code=status.HTTP_201_CREATED,
     response_model=ExtensionDetail,
-    responses=WRITE_ERRORS,
+    responses={**WRITE, **BAD_BODY},
     summary="Create an extension",
 )
 def create_extension(
@@ -182,7 +188,10 @@ def create_extension(
 
 
 @router.patch(
-    "/{name}", response_model=ExtensionDetail, responses=WRITE_ERRORS, summary="Update an extension"
+    "/{name}",
+    response_model=ExtensionDetail,
+    responses={**WRITE, **NOT_FOUND, **BAD_BODY},
+    summary="Update an extension",
 )
 def update_extension(
     name: NamePath,
@@ -200,7 +209,7 @@ def update_extension(
 @router.delete(
     "/{name}",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses=WRITE_ERRORS,
+    responses={**WRITE, **NOT_FOUND},
     summary="Delete an extension and all its versions",
 )
 def delete_extension(
@@ -216,7 +225,7 @@ def delete_extension(
     "/{name}/versions",
     status_code=status.HTTP_201_CREATED,
     response_model=ExtensionDetail,
-    responses=WRITE_ERRORS,
+    responses={**WRITE, **NOT_FOUND, **BAD_BODY},
     summary="Publish a new version",
 )
 def add_version(
@@ -236,12 +245,12 @@ def add_version(
 @router.delete(
     "/{name}/versions/{version}",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses=WRITE_ERRORS,
+    responses={**WRITE, **NOT_FOUND},
     summary="Delete a version (the newest remaining one becomes latest)",
 )
 def delete_version(
     name: NamePath,
-    version: Annotated[str, Path(max_length=40)],
+    version: Annotated[str, Path(pattern=r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,39}$")],
     session: Session = Depends(get_session),
     _: Principal = Depends(require_principal),
 ) -> Response:

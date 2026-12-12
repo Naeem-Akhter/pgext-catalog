@@ -1,4 +1,4 @@
-"""Admin CLI:  pgext-catalog {seed,create-key,revoke-key,list-keys}"""
+"""Admin CLI:  pgext-catalog {seed,create-key,revoke-key,list-keys,openapi}"""
 
 import argparse
 import sys
@@ -64,7 +64,15 @@ def main(argv: list[str] | None = None) -> int:
     p_rev = sub.add_parser("revoke-key", help="revoke an API key by prefix")
     p_rev.add_argument("prefix")
     sub.add_parser("list-keys")
+    sub.add_parser("openapi", help="print the OpenAPI document (the committed openapi.json)")
     args = parser.parse_args(argv)
+
+    if args.cmd == "openapi":  # needs no database
+        from .main import create_app
+        from .openapi import render
+
+        sys.stdout.write(render(create_app()))
+        return 0
 
     with Session(get_engine()) as session:
         if args.cmd == "seed":

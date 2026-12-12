@@ -91,11 +91,19 @@ class TestObservability:
         assert "pgext_http_request_duration_seconds_bucket" in text
 
     def test_metrics_scrapes_are_not_counted(self, client):
+        # The registry is process-wide and other tests fetch unrouted pages such as
+        # /openapi.json, so compare before and after rather than assume a clean slate.
+        def unmatched_ok() -> str:
+            text = client.get("/metrics").text
+            return "".join(
+                line for line in text.splitlines() if 'route="__unmatched__",status="200"' in line
+            )
+
+        before = unmatched_ok()
         for _ in range(3):
             client.get("/metrics")
-        text = client.get("/metrics").text
-        assert 'route="/metrics"' not in text
-        assert 'route="__unmatched__",status="200"' not in text
+        assert unmatched_ok() == before
+        assert 'route="/metrics"' not in client.get("/metrics").text
 
     def test_request_id_generated_and_echoed(self, client):
         assert len(client.get("/healthz").headers["x-request-id"]) == 32

@@ -55,9 +55,34 @@ jobs:
       - name: Downgrade to base and upgrade again
         run: alembic downgrade base && alembic upgrade head
 
+  contract:
+    # tests/test_contract.py keeps openapi.json in step with the code; this job compares
+    # it with the previous commit's and fails on changes that would break existing clients
+    # (removed paths or fields, narrowed types, new required parameters...). Additive
+    # changes pass. To ship an intentional break, list it in openapi-breaking-ok.txt
+    # (oasdiff --err-ignore format) so the decision is reviewed and recorded.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - name: Breaking-change check (oasdiff)
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if ! git cat-file -e "$BASE:openapi.json" 2>/dev/null; then
+            echo "No openapi.json at $BASE; nothing to compare against."
+            exit 0
+          fi
+          git show "$BASE:openapi.json" > "$RUNNER_TEMP/base.json"
+          ignore=()
+          if [ -f openapi-breaking-ok.txt ]; then ignore=(--err-ignore /w/openapi-breaking-ok.txt); fi
+          docker run --rm -v "$RUNNER_TEMP/base.json:/base.json:ro" -v "$PWD:/w:ro" \
+            tufin/oasdiff:v1.39.0 breaking /base.json /w/openapi.json \
+            --fail-on ERR --format githubactions "${ignore[@]}"
+
   docker:
     runs-on: ubuntu-24.04
-    needs: [lint, test]
+    needs: [lint, test, contract]
     steps:
       - uses: actions/checkout@v7
       - name: Build image and smoke-test it against a real database

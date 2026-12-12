@@ -20,6 +20,7 @@ dev = [
     "pytest~=9.2",
     "httpx~=0.29",
     "ruff~=0.17",
+    "schemathesis~=4.34",
 ]
 
 [project.scripts]
