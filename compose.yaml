@@ -44,7 +44,11 @@ services:
     environment:
       PGEXT_DATABASE_URL: postgresql+psycopg://pgext:pgext@db:5432/pgext_test
       PGEXT_TEST_ADMIN_URL: postgresql+psycopg://pgext:pgext@db:5432/postgres
+      # Import the package from the checkout, like CI's editable install. Hypothesis feeds
+      # constants from local source into generated requests, but ignores site-packages.
+      PYTHONPATH: /app/src
     volumes:
+      - ./src:/app/src:ro
       - ./tests:/app/tests:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
       - ./openapi.json:/app/openapi.json:ro

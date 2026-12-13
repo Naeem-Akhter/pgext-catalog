@@ -4,10 +4,20 @@ Validation rules mirror the database CHECK constraints so clients get a precise 
 field locations instead of a generic constraint-violation error.
 """
 
+import re
 from datetime import date, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import PydanticCustomError
 
 # PostgreSQL text cannot hold NUL bytes. Reject them at the edge (422) instead of letting
 # the driver fail mid-request (500). Free-text fields carry this pattern; the others already
@@ -23,6 +33,26 @@ VersionStr = Annotated[
     str, Field(pattern=r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,39}$", examples=["1.6.7"])
 ]
 PgMajor = Annotated[int, Field(ge=10, le=99, examples=[17])]
+
+# HttpUrl is published only as "format: uri", which also covers mailto: or about:blank.
+# Publish the http(s) rule as a pattern, and enforce that same pattern, so the document and
+# the API cannot disagree. HttpUrl still does the full parsing afterwards.
+WEB_URL = r"^https?://[A-Za-z0-9]"
+
+
+def _web_url_only(value: Any) -> Any:
+    if isinstance(value, str) and not re.match(WEB_URL, value):
+        raise PydanticCustomError("url_scheme", "URL must start with http:// or https://")
+    return value
+
+
+WebUrl = Annotated[
+    HttpUrl,
+    BeforeValidator(_web_url_only),
+    Field(
+        json_schema_extra={"pattern": WEB_URL}, examples=["https://github.com/citusdata/pg_cron"]
+    ),
+]
 PackageFormat = Literal["deb", "rpm"]
 Source = Literal["contrib", "third_party"]
 EventKind = Literal[
@@ -186,8 +216,8 @@ class ExtensionCreate(Model):
     description: Annotated[str | None, Field(max_length=10000, pattern=NO_NUL)] = None
     category: Category
     license: Annotated[str | None, Field(max_length=100, pattern=NO_NUL)] = None
-    homepage: HttpUrl | None = None
-    repository: HttpUrl | None = None
+    homepage: WebUrl | None = None
+    repository: WebUrl | None = None
     source: Source = "third_party"
 
 
@@ -203,8 +233,8 @@ class ExtensionUpdate(Model):
     description: Annotated[str | None, Field(max_length=10000, pattern=NO_NUL)] = None
     category: Category = None  # type: ignore[assignment]
     license: Annotated[str | None, Field(max_length=100, pattern=NO_NUL)] = None
-    homepage: HttpUrl | None = None
-    repository: HttpUrl | None = None
+    homepage: WebUrl | None = None
+    repository: WebUrl | None = None
 
 
 class PackageIn(Model):

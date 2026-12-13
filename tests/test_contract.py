@@ -7,6 +7,7 @@
   schema, documented headers well-formed, and no 5xx.
 """
 
+import copy
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,19 @@ def test_committed_spec_is_current():
 @pytest.fixture
 def api_schema(app, settings):
     settings(rate_limit_enabled=False)  # thousands of requests; 429s are tested elsewhere
-    return schemathesis.openapi.from_asgi("/openapi.json", app)
+    spec = copy.deepcopy(app.openapi())
+    # A cursor is opaque by design: any string fits its schema, but only one the API issued
+    # is accepted (a documented 400 otherwise, covered in test_unit and test_read_api).
+    # Generated ones would only ever test that rejection, so don't generate any.
+    for path in spec["paths"].values():
+        for operation in path.values():
+            if "parameters" in operation:
+                operation["parameters"] = [
+                    p for p in operation["parameters"] if p["name"] != "cursor"
+                ]
+    loaded = schemathesis.openapi.from_dict(spec)
+    loaded.app = app
+    return loaded
 
 
 schema = schemathesis.pytest.from_fixture("api_schema")
@@ -47,11 +60,6 @@ schema = schemathesis.pytest.from_fixture("api_schema")
     suppress_health_check=[HealthCheck.function_scoped_fixture, HealthCheck.too_slow],
 )
 def test_responses_match_the_contract(case, auth):
-    # A cursor is opaque by design: any string fits its schema, but only one the API issued
-    # is accepted (a documented 400 otherwise, covered in test_unit and test_read_api).
-    # Generated ones would only ever test that rejection.
-    if case.query:
-        case.query.pop("cursor", None)
     # JSON Schema cannot say "a package's pg_major must be one of pg_majors"; the API
     # enforces it with a 422. Make generated valid bodies respect it.
     body = case.body
@@ -95,6 +103,18 @@ class TestFoundByFuzzing:
     def test_nul_in_body_is_a_422(self, client, auth):
         body = {"name": "pg_x", "summary": "a\u0000b", "category": "testing"}
         assert client.post("/v1/extensions", json=body, headers=auth).status_code == 422
+
+    @pytest.mark.parametrize("url", ["about:blank", "mailto:a@example.org", "ftp://example.org"])
+    @pytest.mark.parametrize("field", ["homepage", "repository"])
+    def test_links_must_be_http_and_documented_so(self, client, auth, field, url):
+        # The document promised any URI; the API only ever took http(s).
+        r = client.patch("/v1/extensions/pg_cron", json={field: url}, headers=auth)
+        assert r.status_code == 422
+        schemas = client.get("/openapi.json").json()["components"]["schemas"]
+        for model in ("ExtensionCreate", "ExtensionUpdate"):
+            assert schemas[model]["properties"][field]["anyOf"][0]["pattern"].startswith(
+                "^https?://"
+            )
 
     def test_since_must_be_iso_8601(self, client):
         # Pydantic would read 0.5 as a Unix timestamp.

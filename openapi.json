@@ -2737,7 +2737,11 @@
                 "type": "string",
                 "maxLength": 2083,
                 "minLength": 1,
-                "format": "uri"
+                "pattern": "^https?://[A-Za-z0-9]",
+                "format": "uri",
+                "examples": [
+                  "https://github.com/citusdata/pg_cron"
+                ]
               },
               {
                 "type": "null"
@@ -2751,7 +2755,11 @@
                 "type": "string",
                 "maxLength": 2083,
                 "minLength": 1,
-                "format": "uri"
+                "pattern": "^https?://[A-Za-z0-9]",
+                "format": "uri",
+                "examples": [
+                  "https://github.com/citusdata/pg_cron"
+                ]
               },
               {
                 "type": "null"
@@ -3024,7 +3032,11 @@
                 "type": "string",
                 "maxLength": 2083,
                 "minLength": 1,
-                "format": "uri"
+                "pattern": "^https?://[A-Za-z0-9]",
+                "format": "uri",
+                "examples": [
+                  "https://github.com/citusdata/pg_cron"
+                ]
               },
               {
                 "type": "null"
@@ -3038,7 +3050,11 @@
                 "type": "string",
                 "maxLength": 2083,
                 "minLength": 1,
-                "format": "uri"
+                "pattern": "^https?://[A-Za-z0-9]",
+                "format": "uri",
+                "examples": [
+                  "https://github.com/citusdata/pg_cron"
+                ]
               },
               {
                 "type": "null"

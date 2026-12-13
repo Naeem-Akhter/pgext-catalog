@@ -1,0 +1,9 @@
+# Accepted contract breaks (oasdiff --err-ignore format, see the contract job in ci.yml).
+# One "METHOD path message" per line; lines that match nothing are ignored.
+#
+# 2026-12-13: the document said homepage and repository take any URI, but the API only ever
+# accepted http(s) and answered 422 to the rest. This corrects the document.
+POST /v1/extensions added the pattern `^https?://[A-Za-z0-9]` to the request property `homepage/anyOf[subschema #1]`
+POST /v1/extensions added the pattern `^https?://[A-Za-z0-9]` to the request property `repository/anyOf[subschema #1]`
+PATCH /v1/extensions/{name} added the pattern `^https?://[A-Za-z0-9]` to the request property `homepage/anyOf[subschema #1]`
+PATCH /v1/extensions/{name} added the pattern `^https?://[A-Za-z0-9]` to the request property `repository/anyOf[subschema #1]`
