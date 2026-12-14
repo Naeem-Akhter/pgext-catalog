@@ -69,7 +69,12 @@ class TestList:
 
     def test_unknown_filter_value_is_empty_not_error(self, client):
         r = client.get("/v1/extensions?category=nonexistent")
-        assert r.status_code == 200 and r.json() == {"items": [], "next_cursor": None, "limit": 20}
+        assert r.status_code == 200 and r.json() == {
+            "items": [],
+            "next_cursor": None,
+            "limit": 20,
+            "suggestions": [],
+        }
 
     @pytest.mark.parametrize("query", ["limit=0", "limit=101", "pg=9", "format=zip", "source=x"])
     def test_invalid_params_are_problem_422(self, client, query):
@@ -121,6 +126,42 @@ class TestSearch:
         found = names(client.get("/v1/extensions?q=statistics&source=contrib"))
         assert "pg_stat_statements" in found
         assert "pg_stat_kcache" not in found
+
+
+class TestSuggestions:
+    @pytest.mark.parametrize(
+        ("typo", "meant"),
+        [
+            ("postgiss", "postgis"),
+            ("pgcron", "pg_cron"),  # a missing separator is a miss for full-text search too
+            ("PG_STAT_STATMENTS", "pg_stat_statements"),
+            ("time scale db", "timescaledb"),
+        ],
+    )
+    def test_typo_suggests_the_name(self, client, typo, meant):
+        body = client.get("/v1/extensions", params={"q": typo}).json()
+        assert body["items"] == [] and body["next_cursor"] is None
+        assert body["suggestions"][0] == meant
+        assert len(body["suggestions"]) <= 3
+
+    @pytest.mark.parametrize("q", ["kubernetes", "xqzwvk", "%", "_"])
+    def test_unrelated_query_suggests_nothing(self, client, q):
+        assert client.get("/v1/extensions", params={"q": q}).json()["suggestions"] == []
+
+    def test_empty_when_the_search_matched_or_there_was_none(self, client):
+        assert client.get("/v1/extensions?q=cron").json()["suggestions"] == []
+        assert client.get("/v1/extensions?category=no-such").json()["suggestions"] == []
+
+    def test_filters_apply_to_suggestions(self, client):
+        # pg_cron is third-party, so following it with source=contrib would be a dead end.
+        assert "pg_cron" in client.get("/v1/extensions?q=pgcron").json()["suggestions"]
+        contrib = client.get("/v1/extensions?q=pgcron&source=contrib").json()
+        assert "pg_cron" not in contrib["suggestions"]
+
+    def test_every_name_is_findable_so_no_suggestion_is_a_dead_end(self, client):
+        every_name, _ = walk(client, "/v1/extensions?limit=100")
+        for name in every_name:
+            assert name in names(client.get("/v1/extensions", params={"q": name, "limit": 100}))
 
 
 class TestDetail:

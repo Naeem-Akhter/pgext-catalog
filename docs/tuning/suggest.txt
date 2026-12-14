@@ -1,0 +1,50 @@
+names loaded: 199989
+
+=== no index
+   244.33 ms  Buffers: shared hit=4347                 postgiss
+   233.94 ms  Buffers: shared hit=4347                 pgcron
+   337.19 ms  Buffers: shared hit=4347                 pg_stat_statments
+   256.23 ms  Buffers: shared hit=4347                 kubernetes
+   228.54 ms  Buffers: shared hit=4347                 xqzwvk
+   586.35 ms  Buffers: shared hit=4347                 a machine learning extension for time series
+
+=== GiST, ordered by <-> from the index, 21 MB
+    18.97 ms  Buffers: shared hit=2684                 postgiss
+    17.03 ms  Buffers: shared hit=2694                 pgcron
+    22.00 ms  Buffers: shared hit=2710                 pg_stat_statments
+    21.37 ms  Buffers: shared hit=2684                 kubernetes
+    14.15 ms  Buffers: shared hit=2679                 xqzwvk
+    42.78 ms  Buffers: shared hit=2684                 a machine learning extension for time series
+
+=== GIN (shipped in 0005), 12 MB
+     1.34 ms  Buffers: shared hit=541                  postgiss
+    21.27 ms  Buffers: shared hit=4132                 pgcron
+    19.00 ms  Buffers: shared hit=3548                 pg_stat_statments
+     0.28 ms  Buffers: shared hit=55                   kubernetes
+     0.01 ms  Buffers: shared hit=24                   xqzwvk
+     7.00 ms  Buffers: shared hit=231                  a machine learning extension for time series
+
+--- plan for 'postgiss' with GIN
+SELECT extensions.name 
+FROM extensions 
+WHERE extensions.name %% %(name_1)s::VARCHAR ORDER BY similarity(extensions.name, %(similarity_1)s::VARCHAR) DESC, extensions.name 
+ LIMIT %(param_1)s::INTEGER
+Limit  (cost=201.33..201.33 rows=3 width=21) (actual time=1.336..1.336 rows=0.00 loops=1)
+  Buffers: shared hit=541
+  ->  Sort  (cost=201.33..201.38 rows=20 width=21) (actual time=1.336..1.336 rows=0.00 loops=1)
+        Sort Key: (similarity(name, 'postgiss'::text)) DESC, name
+        Sort Method: quicksort  Memory: 25kB
+        Buffers: shared hit=541
+        ->  Bitmap Heap Scan on extensions  (cost=124.84..201.07 rows=20 width=21) (actual time=1.335..1.335 rows=0.00 loops=1)
+              Recheck Cond: (name % 'postgiss'::text)
+              Rows Removed by Index Recheck: 499
+              Heap Blocks: exact=473
+              Buffers: shared hit=541
+              ->  Bitmap Index Scan on extensions_name_trgm  (cost=0.00..124.83 rows=20 width=0) (actual time=0.670..0.670 rows=499.00 loops=1)
+                    Index Cond: (name % 'postgiss'::text)
+                    Index Searches: 1
+                    Buffers: shared hit=68
+Planning:
+  Buffers: shared hit=1
+Planning Time: 0.133 ms
+Execution Time: 1.339 ms

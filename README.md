@@ -203,6 +203,24 @@ Names are indexed with the `simple` config (no stemming, so `pgvector` stays `pg
 `_` splits tokens so `statements` finds `pg_stat_statements`). Prose is indexed with
 `english`. The query ORs both parses, and weights rank name above summary above description.
 
+**"Did you mean": guesses stay separate from results.** Full-text search matches whole words,
+so `postgiss` and even `pgcron` (for `pg_cron`) match nothing. When a search's first page is
+empty, the response lists up to three similar names, found by `pg_trgm` similarity:
+
+```json
+{"items": [], "next_cursor": null, "limit": 20, "suggestions": ["postgis"]}
+```
+
+* Mixing fuzzy matches into `items` would hide from clients which rows really matched, and
+  would put a second kind of score into the `(rank, name)` cursor. In their own field, a UI
+  can offer them as links and a script can ignore them. Adding a field breaks no client.
+* The request's filters apply to suggestions too, so following one with the same filters
+  never leads to another empty page. A test checks that every name finds itself.
+* Successful searches pay nothing: the extra query runs only when there are no results.
+* The threshold is `pg_trgm`'s default, 0.3. That catches most one-letter slips and gives no
+  suggestions for `kubernetes`. It can miss swapped letters in very short names (`tlree` for
+  `ltree`); a lower threshold would catch those but also suggest unrelated names.
+
 **Auth.** Reads are public. Writes need `Authorization: Bearer pgx_<prefix>_<secret>`.
 Only `sha256(secret)` is stored. A fast hash is right here: the secret is 256 random bits,
 so there is nothing to brute-force, and bcrypt would only add latency to every request.
@@ -316,6 +334,23 @@ What the numbers taught (and how I chose the indexes):
 
 Reproduce: `./scripts/bench.sh` (about 1 minute).
 
+**Suggestions: GIN or GiST?** Both index `name % $q`. GiST can also return rows already
+ordered by similarity (`ORDER BY name <-> $q LIMIT 3`), the textbook choice for "top 3 most
+similar". Measured on 200k realistic names ([`docs/tuning/suggest.txt`](docs/tuning/suggest.txt)):
+
+| Search | No index | GiST, ordered | GIN, then sort |
+|---|---|---|---|
+| `postgiss` | 244 ms | 19.0 ms | **1.3 ms** |
+| `pgcron` | 234 ms | **17.0 ms** | 21.3 ms |
+| `pg_stat_statments` | 337 ms | 22.0 ms | **19.0 ms** |
+| `kubernetes` (no match) | 256 ms | 21.4 ms | **0.3 ms** |
+| Index size | | 21 MB | **12 MB** |
+
+GiST read about 2,700 buffers whatever the query, because its lossy signatures rule out few
+pages. GIN's cost follows how common the query's trigrams are: cheap for distinctive words,
+about the same as GiST when names share prefixes such as `pg_`. GIN is smaller and usually
+much faster, so migration `0005` uses it. Reproduce: `./scripts/bench_suggest.sh`.
+
 ## Deploy (Render + Neon, free tiers)
 
 The app is a single stateless container. The database is managed Postgres on Neon.
@@ -386,7 +421,8 @@ src/pgext_catalog/
   cli.py            seed / create-key / revoke-key / list-keys
 migrations/         Alembic; 0001 schema, 0002 query-driven indexes (CONCURRENTLY),
                     0003 change log (catalog_events + triggers, with backfill)
-                    0004 shared rate-limit buckets (UNLOGGED)
+                    0004 shared rate-limit buckets (UNLOGGED), 0005 trigram
+                    index on names (suggestions)
 tests/              unit + integration (real Postgres, transaction-per-test rollback)
 scripts/            bench data + EXPLAIN harness
 ```

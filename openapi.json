@@ -36,10 +36,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Full-text search. Supports web-search syntax: `\"exact phrase\"`, `or`, `-exclude`. Results are ordered by relevance.",
+              "description": "Full-text search. Supports web-search syntax: `\"exact phrase\"`, `or`, `-exclude`. Results are ordered by relevance. If nothing matches, `suggestions` lists similar extension names.",
               "title": "Q"
             },
-            "description": "Full-text search. Supports web-search syntax: `\"exact phrase\"`, `or`, `-exclude`. Results are ordered by relevance."
+            "description": "Full-text search. Supports web-search syntax: `\"exact phrase\"`, `or`, `-exclude`. Results are ordered by relevance. If nothing matches, `suggestions` lists similar extension names."
           },
           {
             "name": "category",
@@ -3201,6 +3201,14 @@
           "limit": {
             "type": "integer",
             "title": "Limit"
+          },
+          "suggestions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Suggestions",
+            "description": "Up to 3 similar extension names when a `q` search finds nothing (\"did you mean\"), best first; otherwise empty. They match the same filters. These are guesses: they are never mixed into `items`."
           }
         },
         "additionalProperties": false,
@@ -3208,7 +3216,8 @@
         "required": [
           "items",
           "next_cursor",
-          "limit"
+          "limit",
+          "suggestions"
         ],
         "title": "Page[ExtensionSummary]"
       },

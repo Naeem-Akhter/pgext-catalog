@@ -111,6 +111,22 @@ def list_extensions(
     return page, next_key
 
 
+def suggest_names(session: Session, f: ListFilters, limit: int = 3) -> list[str]:
+    """Names that look like a search which found nothing: "postgiss", "pgcron".
+
+    Full-text search matches whole words, so a typo matches nothing at all. `%` keeps names
+    with trigram similarity >= 0.3 (the pg_trgm default) and can use the GIN index; ordering
+    by similarity() alone could not. The caller's filters still apply, so searching for a
+    suggestion with the same filters always finds it."""
+    stmt = (
+        select(Extension.name)
+        .where(Extension.name.op("%")(f.q), *_filter_clauses(f))
+        .order_by(func.similarity(Extension.name, f.q).desc(), Extension.name)
+        .limit(limit)
+    )
+    return list(session.scalars(stmt))
+
+
 def _latest_versions(session: Session, ids: Sequence[int]) -> dict[int, tuple[str, list[int]]]:
     """Latest version + its PG majors for a whole page in ONE query (no N+1)."""
     if not ids:

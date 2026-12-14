@@ -118,6 +118,11 @@ class Page[T](Model):
     items: list[T]
     next_cursor: str | None = Field(description="Pass as ?cursor= to get the next page.")
     limit: int
+    suggestions: list[str] = Field(
+        description="Up to 3 similar extension names when a `q` search finds nothing "
+        '("did you mean"), best first; otherwise empty. They match the same filters. '
+        "These are guesses: they are never mixed into `items`."
+    )
 
 
 class CompatibilityRow(Model):

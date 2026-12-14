@@ -50,7 +50,8 @@ def list_extensions(
             max_length=200,
             pattern=NO_NUL,
             description="Full-text search. Supports web-search syntax: "
-            '`"exact phrase"`, `or`, `-exclude`. Results are ordered by relevance.',
+            '`"exact phrase"`, `or`, `-exclude`. Results are ordered by relevance. '
+            "If nothing matches, `suggestions` lists similar extension names.",
         ),
     ] = None,
     category: Annotated[
@@ -83,6 +84,8 @@ def list_extensions(
     next_cursor = encode_cursor(sort, next_key, fingerprint) if next_key else None
     link_next(request, response, next_cursor)
     response.headers["Cache-Control"] = "public, max-age=60"
+    # Only an empty *first* page is a failed search; an empty later page is just the end.
+    suggestions = repo.suggest_names(session, filters) if q and not rows and not cursor else []
 
     return Page[ExtensionSummary](
         items=[
@@ -101,6 +104,7 @@ def list_extensions(
         ],
         next_cursor=next_cursor,
         limit=size,
+        suggestions=suggestions,
     )
 
 
