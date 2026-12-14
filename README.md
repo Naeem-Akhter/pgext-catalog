@@ -376,6 +376,52 @@ first request after that takes ~1 min), and Neon suspends its compute after 5 id
 while suspended. A suspended compute also empties the UNLOGGED rate-limit table, which
 is harmless: after 5 idle minutes every bucket would be full anyway.
 
+## Deploy with Juju (rock + charm)
+
+The same API, packaged the Ubuntu way: [`rockcraft.yaml`](rockcraft.yaml) builds a
+[rock](https://documentation.ubuntu.com/rockcraft/) (an OCI image with Pebble as its
+entrypoint), and [`charm/`](charm/) is a Juju charm that operates it on Kubernetes. On a
+machine prepared with `sudo concierge prepare -p k8s`:
+
+```bash
+rockcraft pack && ./scripts/load_rock.sh
+(cd charm && charmcraft fetch-libs && charmcraft pack)
+juju add-model pgext       # on arm64, then: juju set-model-constraints arch=arm64
+juju deploy ./charm/pgext-catalog-k8s_*.charm --resource api-image=docker.io/library/pgext-catalog:0.1.0
+juju deploy postgresql-k8s --channel 16/stable --trust
+juju integrate pgext-catalog-k8s postgresql-k8s
+juju run pgext-catalog-k8s/0 create-api-key name="my laptop"
+juju scale-application pgext-catalog-k8s 3
+```
+
+**The rock** uses a `bare` base: Python, the app, CA certificates and Pebble, but no shell or
+package manager, and it runs as the unprivileged `_daemon_` user.
+
+**The charm** is written with [ops](https://documentation.ubuntu.com/ops/), without
+Charmcraft's FastAPI extension. The choices worth explaining:
+
+* **One reconcile function.** Every event (database ready, password rotated, config changed)
+  compares the state Juju describes with the running service and changes only what differs.
+  Nothing depends on the order in which events arrive.
+* **Every unit migrates, not only the leader.** "The leader runs migrations" is the usual
+  advice, but Kubernetes upgrades the highest unit first and the leader is often last, so
+  new units would sit waiting. Instead `migrations/env.py` takes a PostgreSQL advisory lock
+  and units take turns. It polls `pg_try_advisory_lock`, because a *blocked*
+  `pg_advisory_lock` holds a snapshot that `CREATE INDEX CONCURRENTLY` waits for: a
+  deadlock. The lock helps any deployment with replicas. Without it, a test starting three
+  migrations at once failed with a duplicate-key error.
+* **Two health checks that mean different things.** If `/healthz` fails, the process is
+  stuck and Pebble restarts it. If `/readyz` fails, the database is unreachable and a restart
+  would not help, so the pod only stops receiving traffic.
+* **Failures are explained, not raised.** A failed migration sets a `blocked` status that says
+  where to look, and is retried on the next `update-status`. Invalid config blocks too, but
+  the API keeps serving with the last good settings.
+
+Unit tests (`ops.testing`) run the charm against the rock's real Pebble layer. Integration
+tests (Jubilant) deploy it next to the real PostgreSQL charm and check that it serves, that
+API keys work, and that scaling to three units, upgrading them and removing the database all
+behave.
+
 ## Seed data
 
 `src/pgext_catalog/seed_data.py` has 63 hand-curated real extensions: 39 third-party
@@ -424,7 +470,9 @@ migrations/         Alembic; 0001 schema, 0002 query-driven indexes (CONCURRENTL
                     0004 shared rate-limit buckets (UNLOGGED), 0005 trigram
                     index on names (suggestions)
 tests/              unit + integration (real Postgres, transaction-per-test rollback)
-scripts/            bench data + EXPLAIN harness
+scripts/            bench data + EXPLAIN harness, rock loader
+rockcraft.yaml      the API as a rock
+charm/              Juju charm for Kubernetes (ops), with unit and integration tests
 ```
 
 ## CI
@@ -432,4 +480,6 @@ scripts/            bench data + EXPLAIN harness
 GitHub Actions runs ruff lint and format checks; pytest against **PostgreSQL 16, 17 and 18**
 (service containers), including the contract tests; a migration downgrade-to-base/upgrade
 round trip; an oasdiff breaking-change check of `openapi.json`; and a Docker build
-smoke-tested with `docker compose up --wait` plus real requests.
+smoke-tested with `docker compose up --wait` plus real requests. A second workflow runs when
+the app or its packaging changes: it packs the rock and the charm, then deploys them with
+PostgreSQL on Canonical Kubernetes.

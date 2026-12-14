@@ -1,0 +1,83 @@
+type: charm
+name: pgext-catalog-k8s
+title: pgext-catalog
+summary: REST API cataloguing PostgreSQL extensions.
+description: |
+  Runs the pgext-catalog API on Kubernetes: which PostgreSQL extensions exist, which versions
+  support which PostgreSQL major, and which deb and rpm packages ship them.
+
+  Integrate it with postgresql-k8s; the charm then creates the schema, loads the curated
+  catalogue and serves the API on port 8000. It can be scaled out: rate limits are shared
+  through the database.
+links:
+  source: https://github.com/Naeem-Akhter/pgext-catalog
+  issues: https://github.com/Naeem-Akhter/pgext-catalog/issues
+
+base: ubuntu@24.04
+platforms:
+  amd64:
+  arm64:
+
+assumes:
+  - juju >= 3.6
+  - k8s-api
+
+parts:
+  charm:
+    plugin: uv
+    source: .
+    build-snaps:
+      - astral-uv
+
+containers:
+  api:
+    resource: api-image
+    # _daemon_ in the rock, so neither Pebble nor the app runs as root.
+    uid: 584792
+    gid: 584792
+
+resources:
+  api-image:
+    type: oci-image
+    description: The pgext-catalog rock, built from rockcraft.yaml in the repository root.
+
+requires:
+  database:
+    interface: postgresql_client
+    limit: 1
+    optional: false
+
+charm-libs:
+  - lib: data_platform_libs.data_interfaces
+    version: "0"
+
+config:
+  options:
+    rate-limit-anonymous:
+      type: int
+      default: 120
+      description: Requests per minute for each client IP without an API key.
+    rate-limit-authenticated:
+      type: int
+      default: 600
+      description: Requests per minute for each API key.
+
+actions:
+  create-api-key:
+    description: Create an API key for write access. The key is shown once and only its hash is stored.
+    params:
+      name:
+        type: string
+        description: Who or what the key is for.
+        minLength: 1
+    required: [name]
+    additionalProperties: false
+  revoke-api-key:
+    description: Revoke an API key.
+    params:
+      prefix:
+        type: string
+        description: The key's prefix, the middle part of pgx_<prefix>_<secret>.
+        minLength: 1
+    required: [prefix]
+    additionalProperties: false

@@ -1,0 +1,57 @@
+name: Rock and charm
+
+# Separate from ci.yml: this builds a Kubernetes cluster, so it only runs when something it
+# packages or deploys has changed.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - rockcraft.yaml
+      - charm/**
+      - src/**
+      - migrations/**
+      - alembic.ini
+      - pyproject.toml
+      - .github/workflows/charm.yml
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: charm } }
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo snap install charmcraft --classic
+          sudo snap install astral-uv --classic
+      - run: charmcraft fetch-libs
+      - run: uv run --locked --group unit pytest tests/unit
+
+  integration:
+    needs: unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Kubernetes, Juju, Rockcraft and Charmcraft
+        run: |
+          sudo snap install concierge --classic
+          sudo concierge prepare -p k8s --extra-snaps astral-uv
+      - name: Pack the rock and load it into the cluster
+        run: |
+          rockcraft pack
+          ./scripts/load_rock.sh
+      - name: Pack the charm
+        working-directory: charm
+        run: charmcraft fetch-libs && charmcraft pack
+      - name: Deploy with PostgreSQL and test
+        working-directory: charm
+        run: |
+          CHARM_PATH="$(ls "$PWD"/*.charm)" ROCK_IMAGE=docker.io/library/pgext-catalog:0.1.0 \
+            uv run --locked --group integration pytest -v tests/integration
+      - if: failure()
+        run: juju status --relations || true; sudo k8s kubectl get pods -A

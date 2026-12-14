@@ -1,0 +1,21 @@
+[project]
+name = "pgext-catalog-k8s"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["ops~=3.8"]
+
+[dependency-groups]
+unit = ["ops[testing]", "pytest~=9.1"]
+integration = ["jubilant~=1.11", "pytest~=9.1"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "lib"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["lib"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
